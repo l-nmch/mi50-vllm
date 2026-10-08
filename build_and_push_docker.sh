@@ -102,7 +102,7 @@ FROM build_base AS build_vllm
 WORKDIR /app
 RUN git clone https://github.com/ai-infos/vllm-gfx906-mobydick.git vllm-gfx906-mobydick && \\
     cd vllm-gfx906-mobydick && \\
-    ./build_rust.sh && \\
+    ./tools/build_rust.sh && \\
     pip install -r requirements/rocm.txt && \\
     pip wheel --no-build-isolation -v -w /dist .
 
