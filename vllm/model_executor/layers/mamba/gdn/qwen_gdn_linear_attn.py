@@ -1611,9 +1611,15 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
 
         # 3. Merge core attention output
         if spec_sequence_masks is not None and core_attn_out_non_spec is not None:
-            core_attn_out.index_copy_(0, spec_token_indx, core_attn_out_spec.squeeze(0))
+            # index_copy_ is Long-only; spec_token_indx / non_spec_token_indx
+            # are produced as int32 by the metadata builder (upstream ships the
+            # same int32 producer — index_select accepts Int, index_copy_ does
+            # not). Cast at the two consumption sites; values are tiny.
             core_attn_out.index_copy_(
-                0, non_spec_token_indx, core_attn_out_non_spec.squeeze(0)
+                0, spec_token_indx.long(), core_attn_out_spec.squeeze(0)
+            )
+            core_attn_out.index_copy_(
+                0, non_spec_token_indx.long(), core_attn_out_non_spec.squeeze(0)
             )
         elif spec_sequence_masks is not None:
             core_attn_out[:num_actual_tokens] = core_attn_out_spec.squeeze(0)
