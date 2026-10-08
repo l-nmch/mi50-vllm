@@ -1820,6 +1820,17 @@ class SpeculativeConfig:
         """
         if self.model is None:
             return None
+        import torch
+
+        import os as _os
+
+        # Explicit lever FIRST: the PTQR int8 draft declares no dtype in its
+        # config, so the declared-dtype gate below must not swallow an
+        # explicit override (VLLM_DFLASH_DRAFT_DTYPE is an override by
+        # definition).
+        _env = _os.getenv("VLLM_DFLASH_DRAFT_DTYPE", "").lower()
+        if _env in ("fp32", "float32"):
+            return torch.float32
         declared = None
         try:
             from transformers import AutoConfig
@@ -1835,13 +1846,6 @@ class SpeculativeConfig:
             declared = None
         if declared is None:
             return None
-        import torch
-
-        import os as _os
-
-        _env = _os.getenv("VLLM_DFLASH_DRAFT_DTYPE", "").lower()
-        if _env in ("fp32", "float32"):
-            return torch.float32
         return None
 
     @field_validator("attention_backend", mode="before")
