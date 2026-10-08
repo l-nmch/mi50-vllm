@@ -280,7 +280,10 @@ def test_no_prefill_metadata_when_only_decodes_peeled():
     assert meta.prefill_state_indices is None
     assert meta.has_initial_state is None
     assert meta.non_spec_query_start_loc is not None
-    assert meta.non_spec_query_start_loc.tolist() == [0, 1, 2, 3]
+    # FULL-graph staging (0.31 merge): the staged buffer carries a zero-length
+    # padding tail up to the captured batch size; consumers read
+    # [:num_decodes + 1]. Assert the consumed prefix — the decodes, decode-first.
+    assert meta.non_spec_query_start_loc[: meta.num_decodes + 1].tolist() == [0, 1, 2, 3]
 
 
 # Re-inserted from upstream v0.31.0 (fork had no counterpart). NB: upstream's
