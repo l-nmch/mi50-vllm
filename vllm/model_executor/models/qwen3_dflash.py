@@ -297,10 +297,19 @@ class DFlashQwen3Attention(nn.Module):
 
         q, k = self.rotary_emb(positions, q, k)
 
+        # gfx906 backport (freeze #2): the FA runs against the fp16 shared KV
+        # cache — cast q/k/v at the FA boundary; cast the FA output back to
+        # the o_proj weight dtype (fp32 for the fp32 draft).
+        q = q.to(torch.float16)
+        k = k.to(torch.float16)
         if self.v_scale is not None:
             v = v * self.v_scale
+        v = v.to(torch.float16)
         attn_output = self.attn(q, k, v)
+        attn_output = attn_output.to(self.o_proj.weight.dtype)
         output, _ = self.o_proj(attn_output)
+        if output.dtype != self.o_proj.weight.dtype:
+            output = output.to(self.o_proj.weight.dtype)
         return output
 
 
@@ -624,6 +633,11 @@ class DFlashQwen3Model(nn.Module):
         head_dim: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         # --- Fused KV projection (one GEMM for all layers) ---
+        # gfx906 backport (freeze #2): the context states come from the fp16
+        # target's aux layers while the norm runs at the draft's own dtype
+        # (the stable-ABI rms_norm requires input/weight to match; fp32/fp32
+        # is supported). Cast at the boundary.
+        context_states = context_states.to(self._hidden_norm_weight.dtype)
         normed_context_states = torch.empty_like(context_states)
         ops.rms_norm(
             normed_context_states,
@@ -709,6 +723,11 @@ class DFlashQwen3Model(nn.Module):
 
         all_k, all_v = self._project_context_kv(context_states, num_ctx, L, nkv, hd)
         all_k_normed = self._normalize_context_k(all_k)
+        # gfx906 backport (freeze #2): the draft shares the fp16 target KV
+        # cache — cast after the norm so the RoPE op and cache writes stay
+        # fp16 (the fused RoPE kernel is fp16/cache-aligned).
+        all_k_normed = all_k_normed.to(torch.float16)
+        all_v = all_v.to(torch.float16)
 
         # --- Fused RoPE across all layers ---
         # View as [L * num_ctx, kv] so RoPE sees one big batch (no copy).
@@ -762,7 +781,12 @@ class DFlashQwen3Model(nn.Module):
         if input_embeds is None:
             input_embeds = self.embed_input_ids(input_ids)
 
-        hidden_states = input_embeds
+        # gfx906 backport (freeze #2): embed_tokens are shared with the fp16
+        # target while the draft layers run at the draft dtype; cast at the
+        # boundary.
+        hidden_states = input_embeds.to(
+            self.layers[0].input_layernorm.weight.dtype
+        )
 
         residual = None
         for layer in self.layers:
@@ -865,7 +889,11 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
         self,
         hidden_states: torch.Tensor,
     ) -> torch.Tensor | None:
-        logits = self.logits_processor(self.lm_head, hidden_states)
+        # gfx906 backport (freeze #2): the lm_head is shared with the fp16
+        # target; cast the draft's hidden at the boundary.
+        logits = self.logits_processor(
+            self.lm_head, hidden_states.to(self.lm_head.weight.dtype)
+        )
         if self.draft_id_to_target_id is None:
             return logits
 
@@ -906,6 +934,9 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
                 "means the draft model's target_layer_ids reference layers that "
                 "do not exist in the target model (incompatible draft/target pair)."
             )
+        # gfx906 backport (freeze #2): aux hidden states come from the fp16
+        # target; the draft fc runs at the draft dtype — cast at the boundary.
+        hidden_states = hidden_states.to(self.model.fc.weight.dtype)
         result = self.model.fc(hidden_states)
         if needs_squeeze:
             result = result.squeeze(0)
