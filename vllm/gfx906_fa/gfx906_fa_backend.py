@@ -334,6 +334,13 @@ class Gfx906FABackend(AttentionBackend):
 
     supported_dtypes: ClassVar[list[torch.dtype]] = [
         torch.float16,
+        torch.bfloat16,
+        # gfx906 port (freeze #9): the non-fp16 DFlash2 draft casts q/k/v to
+        # fp16 at the attention boundary (fix #12), so the kernel only ever
+        # sees fp16 — declaring bf16/fp32 lets the selector route the fp32
+        # draft to this backend instead of falling back to ROCM_ATTN (whose
+        # mid-capture .cpu() sync is not graph-capture-safe).
+        torch.float32,
     ]
     # Only fp16 KV is supported (Q8 quantization happens on the fly
     # in the kernel; the cache itself stays fp16).
@@ -778,6 +785,13 @@ class Gfx906FAImpl(AttentionImpl):
         prefill this saves ~480 MB of fp16 mask."""
         ncols1 = _pick_ncols1(max_seqlen_q)
         Sq_pad = ((max_seqlen_q + ncols1 - 1) // ncols1) * ncols1
+        if torch.cuda.is_current_stream_capturing():
+            # gfx906 port (freeze #5/#9 pair): keep capture buffers
+            # decode-scale (bounded by spec depth); the spec-mode piecewise
+            # capture otherwise grows q_pad to prefill sizes and the
+            # retired-list ratchet holds multi-GiB buffers. Real prefills
+            # grow the buffer eagerly at runtime.
+            Sq_pad = min(Sq_pad, 2048)
 
         # q_pad_buf is only READ on multi-token forwards (Sq=1 decode uses
         # q_pad_decode_buf in both the gather and direct-paged branches),
