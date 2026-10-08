@@ -20,6 +20,9 @@ from vllm.model_executor.layers.mamba.mamba_utils import (
     MambaStateShapeCalculator,
     is_conv_state_dim_first,
 )
+from vllm.model_executor.layers.quantization.base_config import (
+    QuantizationConfig,
+)
 from vllm.model_executor.models.utils import AutoWeightsLoader
 from vllm.transformers_utils.configs.qwen4_exp import (
     Qwen4ExpTextConfig,
@@ -658,6 +661,18 @@ class Qwen4ExpNGramEmbedding(nn.Module):
             ids = torch.remainder(mixed.unsqueeze(-1), sizes) + offsets
             id_blocks.append(ids[request_indices, adjusted_columns])
         ngram_ids = torch.cat(id_blocks, dim=-1)
+        embedding = self.ngram_embedding
+        if embedding.supports_prefetch:
+            output = ngram_ids.new_empty(
+                (ngram_ids.shape[0], self.embedding_dim),
+                dtype=embedding.weight.dtype,
+            )
+            torch.ops.vllm.qwen4_exp_amd_ple_ngram_embedding_pinned(
+                ngram_ids,
+                output,
+                self.layer_name,
+            )
+            return output
         output = ngram_ids.new_empty(
             (ngram_ids.shape[0], self.embedding_dim),
             dtype=self.runtime_dtype,
@@ -672,7 +687,6 @@ class Qwen4ExpNGramEmbedding(nn.Module):
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load hash buffers and checkpoint-split embedding rows."""
-
         persistent_buffers = {
             "layer_multipliers": self.layer_multipliers,
             "ngram_heads_offsets": self.ngram_heads_offsets,
@@ -932,14 +946,9 @@ class Qwen4ExpPLELayer(nn.Module, MambaBase):
         num_decode_tokens: int,
         num_prefill_tokens: int,
     ) -> torch.Tensor:
-        # ``non_spec_query_start_loc`` covers the non-spec (decode + prefill)
-        # requests and equals ``query_start_loc`` when spec-decode is inactive.
-        non_spec_query_start_loc = metadata.non_spec_query_start_loc
-        if non_spec_query_start_loc is None:
+        query_start_loc_p = metadata.query_start_loc_p
+        if query_start_loc_p is None:
             raise ValueError("query_start_loc is required for prefill short-conv")
-        query_start_loc_p = (
-            non_spec_query_start_loc[-num_prefills - 1 :] - num_decode_tokens
-        )
         # The metadata builder guarantees that the prefill query offsets start
         # at 0 and end at num_prefill_tokens. Avoid reading those values here,
         # since doing so would force a device-to-host synchronization.
@@ -1361,6 +1370,10 @@ class Qwen4ExpPLELayer(nn.Module, MambaBase):
                 f"{hidden_states.shape[0]}"
             )
         embeddings = self.ple_embedding(input_ids, query_start_loc, ngram_context)
+        embeddings = self.ple_embedding.ngram_embedding.dequantize(
+            embeddings,
+            self.ple_embedding.ngram_embedding.params_dtype,
+        )
         key, _ = self.key_proj(embeddings)
         value, _ = self.value_proj(embeddings)
         token_count = hidden_states.shape[0]
@@ -1426,6 +1439,24 @@ def qwen4_exp_amd_ple_ngram_embedding(
 #     output.copy_(result)
 
 
+def qwen4_exp_amd_ple_ngram_embedding_pinned(
+    ngram_ids: torch.Tensor,
+    output: torch.Tensor,
+    layer_name: str,
+) -> None:
+    """Run the pinned PLE UVA lookup outside Inductor's FX graph.
+
+    Same rationale as the device-path escape: keeping the large embedding weight
+    out of the graph prevents AOT compile-time autotuning from materializing a
+    synthetic copy of the weight.
+    """
+    layer = get_forward_context().no_compile_layers[layer_name]
+    if not isinstance(layer, Qwen4ExpPLELayer):
+        raise TypeError(f"{layer_name} is not a Qwen4Exp PLE owner")
+    result = layer.ple_embedding.ngram_embedding.sync_lookup(ngram_ids).flatten(-2)
+    output.copy_(result)
+
+
 def qwen4_exp_ple_short_conv(
     inputs: torch.Tensor,
     output: torch.Tensor,
@@ -1439,6 +1470,13 @@ def qwen4_exp_ple_short_conv(
 direct_register_custom_op(
     op_name="qwen4_exp_amd_ple_ngram_embedding",
     op_func=qwen4_exp_amd_ple_ngram_embedding,
+    mutates_args=["output"],
+)
+
+
+direct_register_custom_op(
+    op_name="qwen4_exp_amd_ple_ngram_embedding_pinned",
+    op_func=qwen4_exp_amd_ple_ngram_embedding_pinned,
     mutates_args=["output"],
 )
 
