@@ -191,6 +191,22 @@ class DFlash2Speculator(DFlashSpeculator):
 
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         super().__init__(vllm_config, device)
+        # gfx906 port (freeze #7): the piecewise-compiled draft subgraphs were
+        # traced with pre-fix dtype outputs and fail at runtime with the fp32
+        # draft's params (rocm_unquantized_gemm: fp32 activation x fp16 weight
+        # at the shared target lm_head seam). Run the draft WITHOUT
+        # torch.compile (eager python); the target keeps its compiled graphs.
+        # The draft is 5 tiny layers; CUDA-graph capture is independent of
+        # torch.compile and still applies.
+        import copy as _copy
+
+        from vllm.config.compilation import CompilationMode
+
+        _cfg = _copy.copy(self.vllm_config)
+        _cc = _copy.copy(_cfg.compilation_config)
+        _cc.mode = CompilationMode.NONE
+        _cfg.compilation_config = _cc
+        self.vllm_config = _cfg
         draft_config = self.draft_model_config.hf_config.dflash_config
         self.top_k = int(draft_config[self._candidate_top_k_key])
         self.candidate_sampler = CandidateSampler(
