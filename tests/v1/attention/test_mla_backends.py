@@ -110,8 +110,13 @@ def test_trtllm_ragged_prefill_passes_cpu_sequence_lengths(monkeypatch):
     v = torch.empty_like(q)
     backend.run_prefill_new_tokens(q, k, v, return_softmax_lse=False)
 
-    assert calls[0]["q_seq_lens_cpu"] is query_lens_cpu
-    assert calls[0]["kv_seq_lens_cpu"] is query_lens_cpu
+    # Superseded by upstream #55499 ("Fix TRTLLM ragged prefill perf
+    # regression"): the CPU query lengths are consumed host-side in
+    # prepare_metadata (validation, no device sync), and the kernel call
+    # instead skips the all-rows-active re-check. The fork's earlier
+    # kwarg-passing approach (d2906cc195) was silently dropped when #55499
+    # reworked this file — assert the current contract.
+    assert calls[0]["skip_all_rows_active_check"] is True
 
 
 @pytest.mark.parametrize(

@@ -605,7 +605,11 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
         return (
             self.use_full_cuda_graph
             and num_prefills == 0
-            and num_decodes == 0
+            # Fork contract (W1): decodes coexist with spec decodes in mixed
+            # batches, so gate on the spec group's own presence instead of
+            # upstream's `num_decodes == 0` (which held only for upstream's
+            # reclassified batches).
+            and num_spec_decodes > 0
             and num_spec_decodes <= self.decode_cudagraph_max_bs
             and num_spec_decode_tokens <= self.decode_cudagraph_max_bs
         )
@@ -617,7 +621,9 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
         return (
             self.use_full_cuda_graph
             and num_prefills == 0
-            and num_spec_decodes == 0
+            # Fork contract (W1): decodes and spec decodes coexist; stage the
+            # decode group into its buffers whenever decodes are present.
+            and num_decodes > 0
             and num_decodes <= self.decode_cudagraph_max_bs
         )
 
@@ -641,8 +647,19 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
                 prefill_indices = non_spec_indices[m.num_decodes :]
         else:
             spec_indices = blk_table[masks, : self.num_spec + 1]
-            if m.num_prefills > 0:
-                non_spec_indices = prefill_indices = blk_table[~masks, 0]
+            # Fork contract (W1): spec-mixed batches keep `num_decodes > 0`
+            # (no reclassification), so the non-spec set is decodes + prefills
+            # and the prefill_* fields are its decode-peeled tail. Upstream's
+            # update assumed the reclassified contract (non-spec == prefills,
+            # num_decodes == 0); replicate build()'s peel here.
+            if m.num_prefills > 0 or m.num_decodes > 0:
+                non_spec_indices = blk_table[~masks, 0]
+                if m.num_prefills > 0:
+                    prefill_indices = (
+                        non_spec_indices[m.num_decodes :]
+                        if m.num_decodes > 0
+                        else non_spec_indices
+                    )
 
         if self._stage_spec_decode(
             m.num_prefills, m.num_decodes, m.num_spec_decodes, m.num_spec_decode_tokens
