@@ -224,8 +224,10 @@ def triton_matmul(a, b):
     launch_kwargs = {}
     launch_kwargs["waves_per_eu"] = 1 # best for gfx906
 
-    # Allocates output.
-    c = torch.empty((M, N), device=a.device, dtype=torch.float16)
+    # Allocates output. dtype=a.dtype (freeze-#8 port): the hardcoded fp16
+    # output silently truncated every fp32/bf16 draft GEMM (the dtype war's
+    # root cause; makes the v57 fp32-draft path lossless end to end).
+    c = torch.empty((M, N), device=a.device, dtype=a.dtype)
     # 1D launch kernel where each block gets its own program.
     grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N']), )
     triton_matmul_kernel[grid](

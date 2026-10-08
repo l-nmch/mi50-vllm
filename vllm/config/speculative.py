@@ -1293,18 +1293,16 @@ class SpeculativeConfig:
                     trust_remote_code=self.target_model_config.trust_remote_code,
                     allowed_local_media_path=self.target_model_config.allowed_local_media_path,
                     allowed_media_domains=self.target_model_config.allowed_media_domains,
-                    # A DFlash drafter runs its own deep stack over the fc-
-                    # combined aux states, whose magnitudes are set by the
-                    # draft checkpoint's training dtype. Forcing the target's
-                    # fp16 onto a bf16-trained drafter overflows the fp16
-                    # residual stream within a few layers (observed: L0
-                    # residual ~30k, L2 hits 65504 -> inf -> NaN drafts ->
-                    # near-zero acceptance). Honor the draft checkpoint's
-                    # declared dtype for DFlash methods; other drafters keep
-                    # inheriting the target dtype. (Port of curvedinf/int8-vllm
-                    # 403710d04.)
+                    # gfx906 (v57 port, Brad-sanctioned 2026-09-29): the draft's
+                    # compute dtype comes from _resolve_draft_dtype() — the
+                    # VLLM_DFLASH_DRAFT_DTYPE env lever (fp32 = lossless upcast
+                    # of the bf16-trained DFlash2 draft; fp16 overflows its
+                    # activations -> NaN -> zero acceptance; bf16 has no fast
+                    # gfx906 kernels; the platform's bf16->fp16 auto-select
+                    # makes plain "auto" unusable on this GPU). Other drafters
+                    # keep the target dtype.
                     dtype=(
-                        "auto"
+                        (self._resolve_draft_dtype() or self.target_model_config.dtype)
                         if self.method in ("dflash", "dspark")
                         else self.target_model_config.dtype
                     ),
@@ -1807,6 +1805,44 @@ class SpeculativeConfig:
                 sub_config = replace(getattr(vllm_config, config_name), **{dst: value})
                 vllm_config = replace(vllm_config, **{config_name: sub_config})
         return vllm_config
+
+    def _resolve_draft_dtype(self):
+        """Draft compute dtype for DFlash-family drafts (v57 port, gfx906).
+
+        The fork forces draft ModelConfigs to the target's dtype (fp16); the
+        bf16-trained DFlash2 draft's activations overflow fp16 (measured max
+        ~2.1M) -> NaN drafts -> zero acceptance, and gfx906 has no native
+        bf16 (the platform auto-selects fp16 for any bf16 checkpoint), so
+        plain "auto" cannot honor the checkpoint either. The Brad-sanctioned
+        lever (2026-09-29) is VLLM_DFLASH_DRAFT_DTYPE: fp32 = lossless
+        upcast of the bf16-trained draft. Unset -> None -> fall back to the
+        target's dtype.
+        """
+        if self.model is None:
+            return None
+        declared = None
+        try:
+            from transformers import AutoConfig
+
+            cfg = AutoConfig.from_pretrained(
+                self.model,
+                trust_remote_code=self.target_model_config.trust_remote_code,
+                revision=self.revision,
+                code_revision=self.code_revision,
+            )
+            declared = getattr(cfg, "torch_dtype", None) or getattr(cfg, "dtype", None)
+        except Exception:
+            declared = None
+        if declared is None:
+            return None
+        import torch
+
+        import os as _os
+
+        _env = _os.getenv("VLLM_DFLASH_DRAFT_DTYPE", "").lower()
+        if _env in ("fp32", "float32"):
+            return torch.float32
+        return None
 
     @field_validator("attention_backend", mode="before")
     @classmethod
