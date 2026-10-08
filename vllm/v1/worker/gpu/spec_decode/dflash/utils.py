@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import torch
 import torch.nn as nn
 
 from vllm.config import VllmConfig, replace
+from vllm.logger import init_logger
 from vllm.model_executor.model_loader import get_model
 from vllm.model_executor.model_loader.utils import get_draft_load_config
 from vllm.v1.worker.gpu.spec_decode.eagle.utils import (
@@ -11,6 +13,8 @@ from vllm.v1.worker.gpu.spec_decode.eagle.utils import (
     maybe_share_target_embed,
 )
 from vllm.v1.worker.gpu.spec_decode.utils import get_pp_safe_draft_load_config
+
+logger = init_logger(__name__)
 
 
 def load_dflash_model(target_model: nn.Module, vllm_config: VllmConfig) -> nn.Module:
@@ -22,6 +26,28 @@ def load_dflash_model(target_model: nn.Module, vllm_config: VllmConfig) -> nn.Mo
     speculative_config = vllm_config.speculative_config
     assert speculative_config is not None
     draft_model_config = speculative_config.draft_model_config
+    # "auto" KV dtype is resolved inside Attention against
+    # get_current_vllm_config().model_config — still the TARGET's ModelConfig
+    # here (fp16 under --dtype half), so a bf16 draft would get an fp16 cache
+    # tensor while the flash-cache writer stores bf16 bits raw into it and the
+    # reader reinterprets them as fp16: silently corrupted draft attention.
+    # Resolve "auto" against the drafter's own dtype instead; explicit dtypes
+    # pass through unchanged. (Port of curvedinf/int8-vllm 29d0f9845.)
+    draft_kv_dtype = (
+        speculative_config.kv_cache_dtype
+        if speculative_config.kv_cache_dtype is not None
+        else vllm_config.cache_config.cache_dtype
+    )
+    if draft_kv_dtype == "auto":
+        draft_kv_dtype = {
+            torch.bfloat16: "bfloat16",
+            torch.float16: "float16",
+        }.get(draft_model_config.dtype, "auto")
+    logger.info_once(
+        "DFlash draft KV cache dtype: %s (draft compute dtype %s)",
+        draft_kv_dtype,
+        draft_model_config.dtype,
+    )
     # Select an attention backend that supports the drafter's attention: mixing
     # a non-causal layer onto a causal-only backend would fail.
     draft_vllm_config = replace(
@@ -31,14 +57,7 @@ def load_dflash_model(target_model: nn.Module, vllm_config: VllmConfig) -> nn.Mo
             use_non_causal=dflash_has_any_non_causal(draft_model_config.hf_config),
             backend=speculative_config.attention_backend,
         ),
-        cache_config=(
-            replace(
-                vllm_config.cache_config,
-                cache_dtype=speculative_config.kv_cache_dtype,
-            )
-            if speculative_config.kv_cache_dtype is not None
-            else vllm_config.cache_config
-        ),
+        cache_config=replace(vllm_config.cache_config, cache_dtype=draft_kv_dtype),
         load_config=get_pp_safe_draft_load_config(get_draft_load_config(vllm_config)),
     )
     with set_model_tag("dflash_head"):

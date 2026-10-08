@@ -59,7 +59,7 @@ from vllm.v1.attention.backend import (
 from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
     triton_reshape_and_cache_flash,
 )
-from vllm.v1.kv_cache_interface import AttentionSpec
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheSpec
 
 logger = init_logger(__name__)
 
@@ -347,7 +347,12 @@ class Gfx906FABackend(AttentionBackend):
     forward_includes_kv_cache_update: bool = False
 
     @staticmethod
-    def get_supported_kernel_block_sizes() -> list[int | MultipleOf]:
+    def get_supported_kernel_block_sizes(
+        kv_cache_spec: "KVCacheSpec | None" = None,
+    ) -> list[int | MultipleOf]:
+        # v0.31 interface: the attention layer passes the spec (upstream
+        # attention.py._largest_kernel_block_within). The gfx906 FA constraint
+        # is unchanged: any multiple of 16.
         return [MultipleOf(16)]
 
     @classmethod
