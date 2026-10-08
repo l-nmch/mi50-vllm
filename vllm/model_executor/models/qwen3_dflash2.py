@@ -164,7 +164,10 @@ def _grouped_conv(
     for tap in range(1, taps):
         shifted = F.pad(blocks[:-tap], (0, 0, 0, 0, tap, 0))
         output += coefficients[:, tap] * shifted * (position >= tap).view(-1, 1, 1)
-    return output.flatten(-2)
+    _out = output.flatten(-2)
+    if base.dtype == torch.float16:
+        _out = _out.clamp(min=-65504.0, max=65504.0)
+    return _out.to(base.dtype)
 
 
 class DFlashGroupedConv(nn.Module):
@@ -215,8 +218,10 @@ class DFlashGroupedConv(nn.Module):
         )
 
     def prepare(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        coefficients = self.kernel_projection(hidden_states).reshape(
-            hidden_states.shape[0], 2, self.taps, self.num_groups
+        coefficients = (
+            self.kernel_projection(hidden_states)
+            .to(self.base_kernel.dtype)
+            .reshape(hidden_states.shape[0], 2, self.taps, self.num_groups)
         )
         return self._convolve(hidden_states, coefficients[:, 0], 0), coefficients[:, 1]
 
@@ -254,7 +259,12 @@ class DFlash2Qwen3DecoderLayer(DFlashQwen3DecoderLayer):
             group_size=int(draft_config["conv_group_size"]),
             # Query tokens per request: the bonus token plus the mask tokens.
             block_size=1 + speculative_config.num_speculative_tokens,
-            params_dtype=vllm_config.model_config.dtype,
+            # gfx906 port (freeze, fix #14): the draft's convs must be built at
+            # the DRAFT's dtype, not the target's — upstream read the target
+            # ModelConfig here, leaving base_kernel/kernel_projection fp16
+            # while the fp32 draft's activations stayed fp32 (the
+            # rocm_unquantized_gemm "float != Half" crash at layer 0).
+            params_dtype=speculative_config.draft_model_config.dtype,
             quant_config=quant_config,
         )
         self.attention_conv = DFlashGroupedConv(
@@ -384,7 +394,9 @@ class DFlash2Qwen3Model(DFlashQwen3Model):
                 vocab_size=self.config.vocab_size,
                 rank=int(draft_config["selector_rank"]),
                 top_k=int(draft_config["selector_top_k"]),
-                params_dtype=vllm_config.model_config.dtype,
+                # fix #14: draft-local weights → the draft's dtype (same
+                # wrong-ModelConfig class as the conv args above).
+                params_dtype=vllm_config.speculative_config.draft_model_config.dtype,
                 prefix=maybe_prefix(prefix, "candidate_selector"),
             )
 
