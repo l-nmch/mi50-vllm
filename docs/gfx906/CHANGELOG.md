@@ -8,6 +8,22 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (U30-2 closed — the persistent top-k fallback cannot trigger on gfx906)
+
+### U30-2 — persistent top-k on low-shared-memory GPUs · [#13](../../issues/13)
+
+Static resolution of `vllm/model_executor/layers/indexer_topk.py`: the auto chain
+is cooperative -> persistent -> per_row, and BOTH of the first two are gated on
+`current_platform.is_cuda()` (plus `has_device_capability(90)` for cooperative
+and a CUDA-only `topk_tokens in (512, 1024, 2048)` test for persistent). On the
+ROCm/gfx906 platform `is_cuda()` is false, so the DSA-indexer top-k always
+resolves to `per_row` (`ops.top_k_per_row_decode`) — upstream #54110\'s
+sub-128-KiB branch (persistent -> FilteredTopK at >=128 KiB opt-in LDS) is
+unreachable here and needs no measurement, per the item\'s own rule ("measure
+only if it does"). Side note: the runtime `topk_tokens` on this path are <=2048;
+the UPR-3 hazard (illegal memory access) is at widths 12288/16384 — a different
+use case, not this one.
+
 ## 2026-10-09 (UP-1 closed SUPERSEDED — upstream fixed the mamba align seed first)
 
 ### UP-1 — upstream the mamba `align` seed fix (V2-MAMBA-1) · [#10](../../issues/10)

@@ -73,11 +73,6 @@ Re-run the Nemotron TP=2 decode A/B on the 0.30 base; confirm the lm_head loads
 and whether #52301's ~13 % skip fires under EP. **Gate:** decode t/s + PPL
 26.96–27.02.
 
-### U30-2 — persistent top-k on low-shared-memory GPUs · [#13](../../issues/13)
-
-Check which top-k kernel the gfx906 build selects and whether #54110's fallback
-triggers; measure only if it does.
-
 ### U30-3 — W4A16 packed zero-points for Gemma-4 AWQ · [#14](../../issues/14)
 
 Confirm the served checkpoint's zero-point layout; the fork's symmetric no-zp
