@@ -936,7 +936,12 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
             )
         # gfx906 backport (freeze #2): aux hidden states come from the fp16
         # target; the draft fc runs at the draft dtype — cast at the boundary.
-        hidden_states = hidden_states.to(self.model.fc.weight.dtype)
+        # Quantized drafts (e.g. the W8 pack-quantized fc) have no `.weight`
+        # attribute; fall back to the drafter's compute dtype (fp32 on gfx906,
+        # VLLM_DFLASH_DRAFT_DTYPE).
+        _fc_w = getattr(self.model.fc, "weight", None)
+        _fc_dtype = _fc_w.dtype if _fc_w is not None else torch.float32
+        hidden_states = hidden_states.to(_fc_dtype)
         result = self.model.fc(hidden_states)
         if needs_squeeze:
             result = result.squeeze(0)
