@@ -110,10 +110,16 @@ prefix; latent for this checkpoint); (_2_) **numerics gate PASS** — templated
 first-token top-5 vs the fp16 reference: identical token sets, logprobs within
 ~0.1-0.3 nats, one near-tie top-1 flip (760/1421, both ~-0.9) noted; (_3_)
 **serving/perf measured**: target-alone @ TP2/8k = C1 **31.5/31.6** tok/s, C8
-144.7 agg, KV 197,089. **Remaining: the DFlash2 INT8 pairing arm** (W8 draft
-loads and the target alone is healthy, but the pair faults — two located sites,
-debug state + staged `get_draft_quant_config` fix in `DEVLOG-int8-packed.md`
-follow-up and `concepts` wiki; a focused session). Ref: `DEVLOG-int8-packed.md`.
+144.7 agg, KV 197,089. (_4_) **DFlash2 INT8 pairing WORKS (2026-10-09)** — the
+W8 int8 draft now serves with DFlash2 spec decode on the MI50s: **mean
+acceptance length 4.32-5.86, per-position 0.863/0.784/0.745/0.667/0.667/0.588/
+0.549, avg draft acceptance up to 69.5%**. Required an 8-fix hardening chain
+(unpopulated dummy-profile buffers + quant-draft weight assumptions) and ONE
+recipe divergence: **`expandable_segments` must be OFF for this pairing**
+(allocator map failures corrupt late kernels — boot only closes without it).
+Full chain + fixes: wiki `concepts/dflash2-spec-decode.md` §INT8 PAIRING +
+log 2026-10-09. **Remaining: W8-vs-bf16 draft perf A/B + DEV-marker strip for
+the record image.** Ref: `DEVLOG-int8-packed.md`.
 
 ### MUSE-2 — Muse-Glimmer + official DFlash assistant · [#25](../../issues/25)
 
