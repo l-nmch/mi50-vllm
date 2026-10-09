@@ -65,6 +65,15 @@ silent ~3-10x step cost into a bounded arithmetic overhead, and the paging is ou
 5. **Encoder attention / enc-dec** and **bf16 ViT**: leave documented; both are out of our serving
    envelope.
 
+## 2026-10-09 — zoo re-scan: every local checkpoint resolves to CUSTOM
+
+**VERDICT:** the coverage map is empty at the selector. `tools/fa_coverage.py
+--skip-matrix --models /models --tp 1,2` reports **0 non-CUSTOM configs among 16
+checkpoint reads** (the full local zoo: PTQR targets, the W8A16 VL, Nemotron-3.5-
+Lightning, drafts, edge models). Notably this resolves the NH-LEFT note "the 6 GQA
+layers on ROCM_ATTN" — those layers are CUSTOM now that the text head-dim padding
+is default-on (the guard would name any regression).
+
 ## Reproduce
 
 ```

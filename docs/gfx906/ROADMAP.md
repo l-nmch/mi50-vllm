@@ -143,8 +143,9 @@ hard MLA/KDA blocker parks Ling.
 ### NH-LEFT — Nemotron-3.5-Lightning leftovers · [#31](../../issues/31)
 
 NH-4 default flip (after a non-GEMV-bound config), NH-2′ M≤6 revival, NH-6,
-TP=2 validation, the batched fp32 GEMV, and the 6 GQA layers on ROCM_ATTN.
-Ref: `DEVLOG-nemotron-h.md`.
+TP=2 validation, and the batched fp32 GEMV. (The 6 GQA layers on ROCM_ATTN
+were resolved 2026-10-09: the zoo re-scan shows them on CUSTOM FA; see
+`DEVLOG-fa-coverage.md`.) Ref: `DEVLOG-nemotron-h.md`.
 
 ### HK-1 — drop the legacy env sourcing from `/local/git/AGENTS.md` · [#27](../../issues/27)
 
