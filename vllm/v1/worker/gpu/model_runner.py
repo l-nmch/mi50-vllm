@@ -1007,6 +1007,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             remove_lora=True,
             num_active_loras=max_loras,
         ):
+            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                logger.warning("[DBG_RUN] execute_model start tokens=%d reqs=%d profile=%s", num_tokens, num_reqs, is_profile)
             # Execute the model.
             self.execute_model(
                 dummy_scheduler_output,
@@ -1018,6 +1020,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 valid_dummy_state_slots=valid_dummy_state_slots,
                 randomize_inputs=randomize_inputs,
             )
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            logger.warning("[DBG_RUN] execute_model done")
         self.kv_connector.set_disabled(False)
 
         # Non-last PP ranks don't produce output for sampling.
@@ -1059,6 +1063,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     self.sampler._get_contexts(input_batch.idx_mapping),
                     self.sampler.watermarking.gpu[input_batch.idx_mapping],
                 )
+            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                logger.warning("[DBG_RUN] speculator.propose start")
             with use_workspace_lane(self._draft_workspace_lane):
                 self.speculator.propose(
                     input_batch=input_batch,
@@ -1082,9 +1088,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     mm_inputs=mm_inputs,
                     is_profile=is_profile,
                 )
+            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                logger.warning("[DBG_RUN] speculator.propose done")
             self.step_timing.drafter_end()
 
         assert hidden_states is not None  # Last PP rank always has hidden_states
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            _li = input_batch.logits_indices
+            logger.warning("[DBG_RUN] logits_indices min=%s max=%s rows=%s", int(_li.min()) if _li.numel() else -1, int(_li.max()) if _li.numel() else -1, hidden_states.shape[0])
         sample_hidden_states = hidden_states[input_batch.logits_indices]
         return hidden_states, sample_hidden_states
 
