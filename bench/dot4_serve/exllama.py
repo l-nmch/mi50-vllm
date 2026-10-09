@@ -132,7 +132,7 @@ def _build_dot4_layout(layer: torch.nn.Module, wq_name: str, ws_name: str, c) ->
             dq = w_i8[k0:k1].to(torch.float32) * ws_rep[k0:k1]
             chunk = torch.round(dq * inv).clamp_(-127, 127).to(torch.int8).t()
             nc = (k1 - k0) // 16
-            b_nk[k0 // 16 : k1 // 16] = chunk.view(N, nc, 16).permute(1, 0, 2)
+            b_nk[k0 // 16 : k1 // 16] = chunk.reshape(N, nc, 16).permute(1, 0, 2)
             del dq, chunk
         del ws_rep, inv
         bs = col_scale

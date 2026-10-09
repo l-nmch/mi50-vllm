@@ -28,12 +28,16 @@
 
 template <int M>
 __device__ __forceinline__ void chunk_step(int (&acc)[M], const uint4 b,
-                                           const int* __restrict__ A32, int Kq, int kq)
+                                           const int* __restrict__ A32, int Kq, int kq,
+                                           int Mact)
 {
 #pragma unroll
     for (int m = 0; m < M; ++m) {
-        // wave-uniform address -> s_load_dwordx4 ; result lives in SGPRs
-        const int4 a = *reinterpret_cast<const int4*>(A32 + m * Kq + kq);
+        // wave-uniform address -> s_load_dwordx4 ; result lives in SGPRs.
+        // Clamp dead rows (m >= Mact) to row 0: the caller passes an [Mact,K]
+        // tensor (A is NOT padded); dead accumulators are never stored.
+        const int mr = (m < Mact) ? m : 0;
+        const int4 a = *reinterpret_cast<const int4*>(A32 + mr * Kq + kq);
         acc[m] = __builtin_amdgcn_sdot4(a.x, (int)b.x, acc[m], false);
         acc[m] = __builtin_amdgcn_sdot4(a.y, (int)b.y, acc[m], false);
         acc[m] = __builtin_amdgcn_sdot4(a.z, (int)b.z, acc[m], false);
@@ -76,11 +80,11 @@ dot4_gemv_lc(const int8_t* __restrict__ A, const uint4* __restrict__ B,
         for (int u = 0; u < U; ++u) { b[u] = *bp; bp += bstride; }   // all loads first ...
 #pragma unroll
         for (int u = 0; u < U; ++u)                                  // ... then all math
-            chunk_step<M>(acc, b[u], A32, Kq, 4 * (kc0 + c + u));
+            chunk_step<M>(acc, b[u], A32, Kq, 4 * (kc0 + c + u), Mact);
     }
     for (; c < nchunk; ++c) {
         const uint4 b = *bp; bp += bstride;
-        chunk_step<M>(acc, b, A32, Kq, 4 * (kc0 + c));
+        chunk_step<M>(acc, b, A32, Kq, 4 * (kc0 + c), Mact);
     }
 
     // cross-wave combine: lane-contiguous layout => no bank conflicts
