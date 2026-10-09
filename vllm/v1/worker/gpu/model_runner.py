@@ -2095,18 +2095,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         model_inputs = {
             "input_ids": input_ids,
             "positions": input_batch.positions,
-        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
-            try:
-                _p1 = input_batch.positions
-                logger.warning("[DBG_POS] ib.positions min=%s max=%s shape=%s", int(_p1.min()), int(_p1.max()), tuple(_p1.shape))
-            except Exception as _e:
-                logger.warning("[DBG_POS] ib dump failed: %s", _e)
             "inputs_embeds": inputs_embeds,
             "intermediate_tensors": None,
             # NOTE: Values returned by `prepare_inputs` will override the default
             # values above.
             **self.model_state.prepare_inputs(input_batch, self.req_states),
         }
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            try:
+                _p1 = input_batch.positions
+                logger.warning("[DBG_POS] ib.positions min=%s max=%s shape=%s", int(_p1.min()), int(_p1.max()), tuple(_p1.shape))
+            except Exception as _e:
+                logger.warning("[DBG_POS] ib dump failed: %s", _e)
         if not self.is_first_pp_rank:
             # Update for non-first PP ranks.
             model_inputs["input_ids"] = None
