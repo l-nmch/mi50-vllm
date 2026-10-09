@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
 import os
+import sys
 from typing import Any
 
 import torch
@@ -179,10 +180,10 @@ class DFlashSpeculator(DraftModelSpeculator):
         target_attn_layer_names: set[str],
     ) -> nn.Module:
         if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
-            print("[DBG_INIT] load_dflash_model entered", flush=True)
+            print("[DBG_INIT] load_dflash_model entered", flush=True, file=sys.stderr)
         _m = load_dflash_model(target_model, self.vllm_config)
         if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
-            print("[DBG_INIT] load_dflash_model returned", flush=True)
+            print("[DBG_INIT] load_dflash_model returned", flush=True, file=sys.stderr)
         return _m
 
     def set_attn(
@@ -201,7 +202,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             target_attn_groups,
         )
         if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
-            print("[DBG_INIT] set_attn: super done", flush=True)
+            print("[DBG_INIT] set_attn: super done", flush=True, file=sys.stderr)
 
         # FlashAttention's AOT split schedule is wrong for a windowed drafter,
         # and `_get_sliding_window_configs` leaves it on or off depending on
@@ -383,6 +384,7 @@ class DFlashSpeculator(DraftModelSpeculator):
                             f"[DBG_IDX {_dn}] dummy={dummy_run} profile={is_profile} "
                             f"token_ids min={int(ti.min())} max={int(ti.max())} shape={tuple(ti.shape)}",
                             flush=True,
+                            file=sys.stderr,
                         )
                     for _nm in (
                         "seq_lens",
@@ -396,6 +398,7 @@ class DFlashSpeculator(DraftModelSpeculator):
                             print(
                                 f"[DBG_IDX {_dn}] ib.{_nm} min={int(_v.min())} max={int(_v.max())}",
                                 flush=True,
+                                file=sys.stderr,
                             )
                     for _nm, _v in (
                         ("num_sampled", num_sampled),
@@ -407,6 +410,7 @@ class DFlashSpeculator(DraftModelSpeculator):
                             print(
                                 f"[DBG_IDX {_dn}] {_nm} min={int(_v.min())} max={int(_v.max())} shape={tuple(_v.shape)}",
                                 flush=True,
+                                file=sys.stderr,
                             )
                 except Exception as e:  # noqa: BLE001
                     print(f"[DBG_IDX {_dn}] dump failed: {e}", flush=True)
