@@ -5,6 +5,8 @@
 from collections.abc import Iterable
 from itertools import islice
 
+import os
+
 import torch
 from torch import nn
 
@@ -714,6 +716,8 @@ class Qwen3NextModel(nn.Module, EagleModelMixin):
             islice(self.layers, self.start_layer, self.end_layer),
             start=self.start_layer,
         ):
+            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                logger.warning("[DBG_LAYER] %d", layer_idx)
             hidden_states, residual = layer(
                 positions=positions,
                 hidden_states=hidden_states,
