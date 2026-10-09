@@ -8,6 +8,19 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (UPR-3 done — the top-k runtime-width IMA is reported upstream as vllm#60829)
+
+### UPR-3 — report upstream: top-k kernel memory corruption above width 8192 · [#37](../../issues/37)
+
+Posted as `vllm-project/vllm#60829` (2026-10-09): `top_k_per_row_decode`'s runtime
+width dies with an opaque `illegal memory access` at 12288/16384 on gfx906 while
+8192 is verified working in three configurations (table + the sort-reference
+cross-check at 8192: 2048/2048 rows agree, 410.4 ms vs 5.9 ms). Asks: document a
+maximum runtime topK / add a `TORCH_CHECK`, or treat widths >8192 with the same
+merge-path treatment as #46012 (possibly the same family; ours is Wave64). Dup
+check run first: nothing exact (related items cross-referenced). Our cap
+(`_TOPK_KERNEL_MAX_WIDTH=8192` + sort fallback) is the interim arm.
+
 ## 2026-10-09 (FA-COVER-2 closed — every remaining class is shipped, deliberately deferred, or out of envelope)
 
 ### FA-COVER-2 — remaining CUSTOM-FA coverage classes · [#16](../../issues/16)

@@ -173,12 +173,6 @@ duplicate checks per item.
 `IPCRecvHandle` EOF spin and the EventPool permanent allocation latch. Ref:
 `cpu-stuck-threads.md`.
 
-### UPR-3 — report upstream: top-k kernel memory corruption above width 8192 · [#37](../../issues/37)
-
-`top_k_per_row_decode` (runtime `topK`) raises an illegal memory access at selection widths
-12288/16384 instead of a clean error; 8192 is verified good, so upstream's `{512, 2048}`
-config rule is hiding a safety limit behind a geometry reason. Evidence in
-`DEVLOG-wht1-qsa-topk.md`.
 
 ## Standing requirements (not issues)
 
