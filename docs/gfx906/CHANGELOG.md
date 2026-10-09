@@ -339,6 +339,42 @@ record time (`docker buildx imagetools inspect`, 2026-10-05).
 Roadmap line retired with this record; the underlying reconnaissance remains in
 `docs/gfx906/RECON-triton-1.md` and the 2026-09-15 TRITON-1 entries below.
 
+## 2026-09-27 (QSA-FN-9 closed — PR #2 landed into the 0.30 line with attribution; the tester validation is complete)
+
+### QSA-FN-9 — land Qwen3.8-Flash-Next PR #2 and close the validation · [#4](../../issues/4)
+
+PR #2 (`joochung`) is fully integrated: cherry-picked onto `gfx906/v0.30.0`
+under the author'''s authorship (merge `b09fd258f7`, 2026-09-27), per
+[`REVIEW-pr2-qsa-fn.md`](REVIEW-pr2-qsa-fn.md) — their six unique commits taken
+with the three required edits (the drafter-graph switch defaults to inheriting
+the target'''s mode; the PLE host-table path gated; essay comments trimmed), the
+`.cu` reformat and the box-specific `degradation.md` rows dropped. Their
+`dense_gemv_gfx906.cu` hunk is additionally excluded on the merged tree: it does
+not compile there (HIP already provides `atomicAdd(__half*, __half)`, making the
+override an ambiguous second candidate — reproduced through the real build), and
+the base'''s comment records why the call site uses the compiler-lowered fp16
+`atomicAdd`; it can return as a separately-gated change if another ROCm lacks
+the overload.
+
+The tester result stands as the FN-8 gate: 4× MI50 (32 GB, PCIe-only), TP=4,
+fp16, `max-model-len=147456`, MTP k=3, PLE table on host RAM → **46.8 t/s B=1**.
+The PLE id guard converged to fold-and-warn (out-of-range ids fold onto row 0,
+warn-once with span and count; `VLLM_GFX906_PLE_STRICT=1` restores the raise)
+after two boot-breaker rounds on the tester'''s box — the `-1` sentinel from
+`sample_idx_mapping`, then the unwritten-pinned-buffer `0xff80ff80…` on the
+compile path — because a guard that refuses a boot must be justified against
+producers it cannot enumerate. The pinned-id hazard is reported upstream as
+QSA-FN-13.
+
+Gates on the merged tree: tiny rig boots with MTP k=3 + the PLE host table
+(3/3); QSA 22 / reference 19; harnesses 52; `tests/kernels/mamba` 899; FA suite
+104; PPL 10.5472 (0 misses, == reference); 35B house bench 59.19 t/s (release
+control 59.14). QSA-FN-7 non-regression green. Their GC guard is superseded on
+0.30 by upstream #54646 (kept, off by default); the PLE comparison continued as
+QSA-FN-15 and never gated the merge. Remaining real-model questions (quality at
+100k+, MTP depth, prefix caching at 147k) are QSA-FN-10, answerable only on the
+tester'''s box.
+
 ## 2026-09-27 (roadmap migration — closed items retired from ROADMAP.md)
 
 The roadmap was pruned to open work only. This section banks the closed items

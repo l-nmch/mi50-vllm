@@ -23,15 +23,6 @@ E=256, topk=8, hidden=2048, W4A16 group-128 experts; B=1 decode step
 
 ## Now — user-requested / high priority
 
-### QSA-FN-9 — land Qwen3.8-Flash-Next PR #2 and close the validation · [#4](../../issues/4)
-
-External tester gate met: 4× MI50, TP=4, fp16, 147 456 ctx, MTP k=3, PLE table
-mmapped to host RAM → **46.8 t/s B=1**. Their six commits are cherry-picked onto
-`gfx906/qsa-fn` under their authorship; ours are the cleanups. **Remaining:**
-land PR #2, and the PLE comparison (QSA-FN-15). **Gate:** PR #2 review discharge
-+ QSA-FN-15; QSA-FN-7 non-regression stays green. Refs:
-`REVIEW-pr2-qsa-fn.md`, `DEVLOG-qwen38-flash-qsa.md`.
-
 ### QSA-FN-13 — report the pinned-id hazard upstream (#57497) · [#8](../../issues/8)
 
 Two PLE id-bug classes (stale/uninitialised pinned ids; the capture-time
