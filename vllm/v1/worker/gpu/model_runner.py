@@ -2187,6 +2187,20 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     # Eager (NONE): call the raw model directly.
                     if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
                         logger.warning('[DBG_RUN] model call (eager) entered tokens=%d', input_batch.num_tokens_after_padding)
+                        try:
+                            _ii = model_inputs.get("input_ids")
+                            _ps = model_inputs.get("positions")
+                            logger.warning(
+                                "[DBG_IDS] input_ids min=%s max=%s shape=%s | positions min=%s max=%s shape=%s",
+                                int(_ii.min()) if _ii is not None and _ii.numel() else None,
+                                int(_ii.max()) if _ii is not None and _ii.numel() else None,
+                                tuple(_ii.shape) if _ii is not None else None,
+                                int(_ps.min()) if _ps is not None and _ps.numel() else None,
+                                int(_ps.max()) if _ps is not None and _ps.numel() else None,
+                                tuple(_ps.shape) if _ps is not None else None,
+                            )
+                        except Exception as _e:
+                            logger.warning("[DBG_IDS] dump failed: %s", _e)
                     model_output = self.model(**model_inputs)
 
         self.kv_connector.finish_forward()
