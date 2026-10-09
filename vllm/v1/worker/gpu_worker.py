@@ -694,33 +694,62 @@ class Worker(WorkerBase):
         non_kv_accounted = (
             profile_result.non_kv_cache_memory + cudagraph_memory_estimate_applied
         )
-        non_kv_effective = non_kv_accounted
+        available = max(self.requested_memory - non_kv_accounted, 0)
         if current_platform.is_rocm():
             try:
-                free_now = torch.cuda.mem_get_info()[0]
+                from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FABackend
+
+                free_now, total_now = torch.cuda.mem_get_info()
                 real_consumed = max(self.init_snapshot.free_memory - free_now, 0)
-                safety = int(
-                    os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", 4 * 1024**3)
+                # (a) the gfx906 FA's lazy long-context working set (K/V
+                #     gather buffers + kv_split transient), computed from the
+                #     geometry the backend registered at build time (#16.3);
+                #     it is allocated AFTER the KV pool, so it must be
+                #     reserved up front (see the FA's M3/F3 headroom note).
+                fa_reserve = Gfx906FABackend.gather_reserve_bytes(
+                    num_seqs=self.scheduler_config.max_num_seqs,
+                    max_model_len=self.model_config.max_model_len,
                 )
-                non_kv_effective = max(non_kv_accounted, real_consumed + safety)
+                # (b) small, documented platform reserves the profile cannot
+                #     see: the container/ROCm context baseline plus allocator
+                #     fragmentation. The legacy manual safety knob remains an
+                #     additional (normally unset) override.
+                platform_reserve = int(
+                    os.environ.get("VLLM_GFX906_KV_PLATFORM_RESERVE_BYTES", 1 << 30)
+                ) + int(os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", 0))
+                frag_reserve = int(
+                    os.environ.get("VLLM_GFX906_KV_FRAG_RESERVE_BYTES", 1 << 29)
+                )
+                available_physical = max(
+                    total_now
+                    - fa_reserve
+                    - platform_reserve
+                    - frag_reserve
+                    - real_consumed,
+                    0,
+                )
+                available = min(available, available_physical)
                 logger.info_once(
-                    "gfx906 KV accounting fix (#16): non-KV effective %s GiB "
-                    "(real consumed %s GiB + safety %s GiB; profiling said %s GiB)",
-                    format_gib(non_kv_effective),
+                    "gfx906 KV sizing (#16.3): budget-available %s GiB vs "
+                    "physical-available %s GiB (real consumed %s GiB; FA "
+                    "working-set reserve %s GiB; platform %s GiB; "
+                    "fragmentation %s GiB) -> sizing from %s GiB",
+                    format_gib(max(self.requested_memory - non_kv_accounted, 0)),
+                    format_gib(available_physical),
                     format_gib(real_consumed),
-                    format_gib(safety),
-                    format_gib(non_kv_accounted),
+                    format_gib(fa_reserve),
+                    format_gib(platform_reserve),
+                    format_gib(frag_reserve),
+                    format_gib(available),
                 )
-            except Exception as exc:  # noqa: BLE001 - fall back to the stock math
+            except Exception as exc:  # noqa: BLE001 - fall back to the budget math
                 logger.warning(
-                    "gfx906 KV accounting fix unavailable (%s); using the "
-                    "profiling estimate only",
+                    "gfx906 KV sizing (#16.3) unavailable (%s); using the "
+                    "budget math only",
                     exc,
                 )
 
-        self.available_kv_cache_memory_bytes = max(
-            self.requested_memory - non_kv_effective, 0
-        )
+        self.available_kv_cache_memory_bytes = available
 
         unrequested_memory = self.init_snapshot.free_memory - self.requested_memory
         logger.debug(

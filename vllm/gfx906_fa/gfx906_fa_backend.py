@@ -329,6 +329,24 @@ class Gfx906FAMetadataBuilder(AttentionMetadataBuilder[Gfx906FAMetadata]):
 # -----------------------------------------------------------------------------
 # Backend
 # -----------------------------------------------------------------------------
+# --- fork fix #16.3: gather working-set registry + reserve estimator -------
+# The K/V gather buffers + kv_split transient are allocated lazily at first
+# long-context use, AFTER the KV pool is sized, from the post-pool headroom
+# (see the M3/F3 note on _ensure_gather_buffers). The KV auto-sizing needs
+# their worst-case demand up front; this module records the worst geometry
+# the backend was constructed with and exposes the same demand formula, so
+# the sizing reserves for the working set explicitly instead of guessing.
+_FA_GATHER_GEOM: list[int] = [0, 0, 0]  # [num_kv_heads, padded_head_size, num_heads]
+
+
+def _record_gather_geometry(
+    num_kv_heads: int, padded_head_size: int, num_heads: int
+) -> None:
+    cur = _FA_GATHER_GEOM
+    if num_kv_heads * padded_head_size > cur[0] * cur[1]:
+        cur[0], cur[1], cur[2] = num_kv_heads, padded_head_size, num_heads
+
+
 class Gfx906FABackend(AttentionBackend):
     accept_output_buffer: bool = True
 
@@ -674,6 +692,8 @@ class Gfx906FAImpl(AttentionImpl):
         self.attn_type = attn_type
         self.kv_sharing_target_layer_name = kv_sharing_target_layer_name
         self.num_queries_per_kv = num_heads // num_kv_heads
+        # fork #16.3: record the worst-case gather geometry for KV auto-sizing.
+        _record_gather_geometry(self.num_kv_heads, self.padded_head_size, self.num_heads)
 
         # ------------------------------------------------------------------
         # Q8_0 side buffer for K (LEGACY=0 mode only).
@@ -885,6 +905,32 @@ class Gfx906FAImpl(AttentionImpl):
     # Both are allocated at first long-context use, after the KV pool is
     # sized, from the (1 - gpu_memory_utilization) headroom.
     # ------------------------------------------------------------------
+    @classmethod
+    def gather_reserve_bytes(
+        cls,
+        num_seqs: int,
+        max_model_len: int,
+    ) -> int:
+        """fork fix #16.3: worst-case bytes of the lazy long-context working
+        set (K-gather uint8 + V-gather fp16 + kv_split transient) for the
+        maximum capture-baked shapes (B=max_num_seqs x Sk=max_model_len;
+        "later needs never exceed it" - see _ensure_gather_buffers). The KV
+        auto-sizing reserves this explicitly so the transients stop
+        competing with the KV pool for the post-pool headroom."""
+        nkv, hd, nheads = _FA_GATHER_GEOM
+        if nkv <= 0 or hd <= 0 or num_seqs <= 0 or max_model_len <= 0:
+            return 0
+        sk = max(max_model_len, 32)
+        bpr = (hd // 32) * 34
+        budget = int(
+            _os.environ.get("GFX906_FA_KVSPLIT_MAX_BYTES", str(512 * 1024 * 1024))
+        )
+        return (
+            num_seqs * nkv * sk * bpr
+            + num_seqs * nkv * sk * hd * 2
+            + cls._kv_split_transient_cap(num_seqs, sk, nheads, hd, budget)
+        )
+
     @staticmethod
     def _kv_split_transient_cap(
         num_seqs: int,
