@@ -8,6 +8,19 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (TP-1 closed — TP=1 does not fit this checkpoint on one MI50; the scaling question is moot in the current stack)
+
+### TP-1 — TP-scaling probe (prefill + decode vs TP) · [#15](../../issues/15)
+
+Premise invalidated by two clean attempts: the PTQR 27B (int8, VL tower) does
+**not fit a single MI50 (32 GB)** in the current stack. Attempt 1 (DFlash2 draft):
+OOM at the draft load (+4.74 GiB needed, 2.76 free, 28.98 allocated). Attempt 2
+(greedy, no draft): OOM during `determine_available_memory` — **31.42 GiB
+allocated of 31.98, 294 MiB free, 384 MiB request failed**. TP=2 is therefore a
+requirement for this checkpoint, not merely the ceiling the item assumed; the
+TP1-vs-TP2 prefill/decode scaling question needs a smaller model or more VRAM
+per rank. Recorded so no one re-spends the two wedge-risk loads.
+
 ## 2026-10-09 (U30-1 closed — Nemotron TP2+EP re-run on the 0.31 line: decode ~94 t/s, lm_head clean, PPL 26.71)
 
 ### U30-1 — Nemotron-H: separate/quantized MTP lm_head + latent-MoE TP>1 AR · [#12](../../issues/12)

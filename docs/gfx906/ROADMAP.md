@@ -68,12 +68,6 @@ Blocked on a 0.30.1-based line (`vllm-project/vllm#57497`). Verify
 validate on the real checkpoint, then delete the bespoke mmap path.
 
 
-### TP-1 — TP-scaling probe (prefill + decode vs TP) · [#15](../../issues/15)
-
-TP=2 is the ceiling on 2× MI50. Two wedge-light TP=1 loads at pp ∈ {32768,
-65536} × tg 256, greedy and MTP k=3; the 120k point does not fit TP=1. **Gate:**
-prefill TTFT ratio + long-ctx decode scaling vs the recorded TP=2 anchors. Ref:
-`ttft-prefill-stall.md` §13.11.
 
 ### FA-COVER-2 — remaining CUSTOM-FA coverage classes · [#16](../../issues/16)
 
