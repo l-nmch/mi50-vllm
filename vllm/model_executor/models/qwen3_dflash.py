@@ -834,7 +834,12 @@ class DFlashQwen3Model(nn.Module):
                 hidden_states=hidden_states,
                 residual=residual,
             )
+        import os as _o5
+        if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            logger.warning("[DBG_FN] pre-final-norm h %.4f..%.4f res %s", float(hidden_states.min()), float(hidden_states.max()), None if residual is None else tuple(residual.shape))
         hidden_states, _ = self.norm(hidden_states, residual)
+        if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            logger.warning("[DBG_FN] post-final-norm h %.4f..%.4f", float(hidden_states.min()), float(hidden_states.max()))
         return hidden_states
 
     def _preprocess(
