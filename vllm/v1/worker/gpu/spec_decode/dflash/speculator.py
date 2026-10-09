@@ -439,6 +439,11 @@ class DFlashSpeculator(DraftModelSpeculator):
             # Memory profiling path: block_tables / kv_cache_config are not initialized.
             # Since DFlash needs to build its own attention metadata, we must skip the
             # preparation in this path and run a minimal forward pass.
+            # df2-int8 pairing fix: this branch consumes context_positions before
+            # prepare_dflash_inputs ever fills it; a stale/partial buffer (rank-
+            # asymmetric) reaches the draft's RoPE and faults. Zero the slice for
+            # the dummy — positions of 0 are valid and the pass is shape-only.
+            self.context_positions[:num_target_tokens].zero_()
             self.model.precompute_and_store_context_kv(
                 self.hidden_states[:num_target_tokens],
                 self.context_positions[:num_target_tokens],
