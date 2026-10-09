@@ -69,12 +69,6 @@ validate on the real checkpoint, then delete the bespoke mmap path.
 
 
 
-### FA-COVER-2 — remaining CUSTOM-FA coverage classes · [#16](../../issues/16)
-
-`FA-COVER-1` mapped the fallbacks and shipped the guard + head-size padding;
-what remains is the **text-path head-dim padding** (61 census rows), attention
-sinks (72) and encoder attention (36). Ref: `DEVLOG-fa-coverage.md`,
-`tools/fa_coverage.py`.
 
 ### MBT-1r — residual own-context per-token KV streaming · [#17](../../issues/17)
 

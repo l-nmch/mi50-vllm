@@ -8,6 +8,30 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (FA-COVER-2 closed — every remaining class is shipped, deliberately deferred, or out of envelope)
+
+### FA-COVER-2 — remaining CUSTOM-FA coverage classes · [#16](../../issues/16)
+
+The roadmap line was stale. Disposition of each class, verified against the
+current tree:
+
+- **Text-path head-dim padding (61 census rows): SHIPPED, default ON.** The
+  wiring landed after the helpers: `get_kv_cache_shape` returns the padded dim,
+  `do_kv_cache_update`/`forward` split and zero the pad on every store (stale
+  pad bytes would quantise to a non-zero q8_0 block), `forward_paged` takes the
+  padded dim and slices the output back, and `supports_head_size` accepts
+  pad-able dims. `GFX906_FA_PAD=0` is the kill switch (see the FA-COVER-1
+  changelog note and the Phi-3-mini gate).
+- **Attention sinks (72 rows): deliberately deferred.** Needs a kernel feature
+  (an extra learned logit per head); worth doing only when a sink model
+  (GPT-OSS-style) is actually wanted — none is.
+- **Encoder attention (36 rows): out of envelope.** We serve decoder-only.
+- **Non-causal (18 rows): SHIPPED (Stage 1, default ON)** with
+  `GFX906_FA_NO_NONCAUSAL=1` as rollback (its own changelog entry).
+- The real-checkpoint scan found only BERT/BGE-shaped embedding/reranker reads
+  falling back, and those run under llama-server, not vLLM — practical impact
+  nil, as recorded in `DEVLOG-fa-coverage.md`.
+
 ## 2026-10-09 (TP-1 closed — TP=1 does not fit this checkpoint on one MI50; the scaling question is moot in the current stack)
 
 ### TP-1 — TP-scaling probe (prefill + decode vs TP) · [#15](../../issues/15)
