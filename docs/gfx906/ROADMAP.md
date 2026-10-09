@@ -67,11 +67,6 @@ Blocked on a 0.30.1-based line (`vllm-project/vllm#57497`). Verify
 `VLLM_PLE_CPU_OFFLOAD=1` engages with the tiny rig, port #57497's AMD half,
 validate on the real checkpoint, then delete the bespoke mmap path.
 
-### U30-1 — Nemotron-H: separate/quantized MTP lm_head + latent-MoE TP>1 AR · [#12](../../issues/12)
-
-Re-run the Nemotron TP=2 decode A/B on the 0.30 base; confirm the lm_head loads
-and whether #52301's ~13 % skip fires under EP. **Gate:** decode t/s + PPL
-26.96–27.02.
 
 ### TP-1 — TP-scaling probe (prefill + decode vs TP) · [#15](../../issues/15)
 
