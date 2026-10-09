@@ -8,6 +8,27 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (U30-1 closed — Nemotron TP2+EP re-run on the 0.31 line: decode ~94 t/s, lm_head clean, PPL 26.71)
+
+### U30-1 — Nemotron-H: separate/quantized MTP lm_head + latent-MoE TP>1 AR · [#12](../../issues/12)
+
+Re-run on the v0.31 line (0.30-base superset), `Nemotron-3.5-Lightning-30B-A3B-
+mixed-INT4-INT8` (HF download, 20.65 GB), TP=2 + `--enable-expert-parallel` +
+`--disable-custom-all-reduce`, fp16, 8k, util 0.85. **Decode: steady C1 ~94.0 t/s
+(93.8/94.1/94.2; the first request after idle reads ~18 = JIT), C4 = 112.0 agg
+(28.0/stream); KV 1,777,664 tokens** — vs the recorded ~100 anchor, ~6% below
+across the base change (recorded, not chased). **lm_head loads clean** (no
+missing/unexpected keys; the only skipped-line class = x64 benign `up_proj`
+fused-mapping notices). **#52301's latent-MoE AR skip cannot fire on this
+checkpoint: `moe_latent_size` is None (no latent MoE)** — resolved statically.
+**PPL 26.7124** (379 tokens, 0 top-20 misses) through the API prompt-logprobs
+pipeline (the in-process probe faults on this line in both runner modes —
+`reshape_and_cache_kernel_flash` V2, `vectorized_gather_kernel` V1 — a side
+finding); vs the recorded 26.96-27.02 band: -0.9%, better-side, different
+pipeline (recorded with that caveat). Boot notes: the gfx906 W4A16 repack OOM'd
+at util 0.90 until `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` + util
+0.85; the in-process probe additionally needs `--ulimit nofile=65536:65536`.
+
 ## 2026-10-09 (U30-3 closed — the served Gemma-4 is symmetric no-zp; #54965 is inapplicable)
 
 ### U30-3 — W4A16 packed zero-points for Gemma-4 AWQ · [#14](../../issues/14)
