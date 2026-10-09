@@ -913,6 +913,13 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
         context_slot_mapping: torch.Tensor | list[torch.Tensor | None] | None = None,
     ) -> None:
         """Precompute projected + RoPE'd K/V and write to cache."""
+        import os as _o
+        if _o.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            logger.warning(
+                "[DBG_PRE] states min=%s max=%s shape=%s | positions min=%s max=%s shape=%s",
+                float(context_states.min()), float(context_states.max()), tuple(context_states.shape),
+                int(context_positions.min()), int(context_positions.max()), tuple(context_positions.shape),
+            )
         self.model.precompute_and_store_context_kv(
             context_states, context_positions, context_slot_mapping
         )
