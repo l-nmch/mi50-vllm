@@ -20,6 +20,9 @@ from .qwen3_dflash import (
     DFlashQwen3Model,
 )
 from .utils import maybe_prefix
+from vllm.logger import init_logger
+
+logger = init_logger(__name__)
 
 
 @triton.jit
@@ -286,14 +289,30 @@ class DFlash2Qwen3DecoderLayer(DFlashQwen3DecoderLayer):
         else:
             hidden_states, residual = self.input_layernorm(hidden_states, residual)
 
+        import os as _o4
+        def _dbgm(tag, t):
+            if _o4.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                try:
+                    logger.warning("[DBG_D2 %x] %s h %.4f..%.4f %s", id(self) & 0xffff, tag,
+                                   float(t.min()), float(t.max()), tuple(t.shape))
+                except Exception as e:
+                    logger.warning("[DBG_D2 %x] %s dump-fail %s", id(self) & 0xffff, tag, e)
+        _dbgm("pre-attnconv", hidden_states)
         hidden_states, coefficients = self.attention_conv.prepare(hidden_states)
+        _dbgm("post-attnconv-prepare", hidden_states)
         hidden_states = self.self_attn(positions=positions, hidden_states=hidden_states)
+        _dbgm("post-attn", hidden_states)
         hidden_states = self.attention_conv.finish(hidden_states, coefficients)
+        _dbgm("post-attnconv-finish", hidden_states)
 
         hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
+        _dbgm("post-ln2", hidden_states)
         hidden_states, coefficients = self.mlp_conv.prepare(hidden_states)
+        _dbgm("post-mlpconv-prepare", hidden_states)
         hidden_states = self.mlp(hidden_states)
+        _dbgm("post-mlp", hidden_states)
         hidden_states = self.mlp_conv.finish(hidden_states, coefficients)
+        _dbgm("post-mlpconv-finish", hidden_states)
         return hidden_states, residual
 
 
