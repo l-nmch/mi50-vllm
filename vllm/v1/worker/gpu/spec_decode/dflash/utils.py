@@ -7,6 +7,7 @@ from vllm.config import VllmConfig, replace
 from vllm.logger import init_logger
 from vllm.model_executor.model_loader import get_model
 from vllm.model_executor.model_loader.utils import get_draft_load_config
+from vllm.model_executor.models.utils import get_draft_quant_config
 from vllm.v1.worker.gpu.spec_decode.eagle.utils import (
     _should_share,
     get_target_lm_head,
@@ -52,6 +53,12 @@ def load_dflash_model(target_model: nn.Module, vllm_config: VllmConfig) -> nn.Mo
     # a non-causal layer onto a causal-only backend would fail.
     draft_vllm_config = replace(
         vllm_config,
+        # INT8-PACKED-1: the draft must be built with ITS OWN quantization
+        # scheme, not the target's. The two configs differ in their ignore
+        # lists (the W8 draft preserves candidate_selector/_conv as fp16;
+        # a target's scheme would quantize them), and a misclassified module
+        # ends in a wrong-shaped dequant whose pointwise kernel faults.
+        quant_config=get_draft_quant_config(vllm_config),
         attention_config=replace(
             vllm_config.attention_config,
             use_non_causal=dflash_has_any_non_causal(draft_model_config.hf_config),
