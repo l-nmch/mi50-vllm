@@ -178,7 +178,12 @@ class DFlashSpeculator(DraftModelSpeculator):
         target_model: nn.Module,
         target_attn_layer_names: set[str],
     ) -> nn.Module:
-        return load_dflash_model(target_model, self.vllm_config)
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            print("[DBG_INIT] load_dflash_model entered", flush=True)
+        _m = load_dflash_model(target_model, self.vllm_config)
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            print("[DBG_INIT] load_dflash_model returned", flush=True)
+        return _m
 
     def set_attn(
         self,
@@ -195,6 +200,8 @@ class DFlashSpeculator(DraftModelSpeculator):
             target_input_buffers,
             target_attn_groups,
         )
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            print("[DBG_INIT] set_attn: super done", flush=True)
 
         # FlashAttention's AOT split schedule is wrong for a windowed drafter,
         # and `_get_sliding_window_configs` leaves it on or off depending on
