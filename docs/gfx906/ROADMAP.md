@@ -123,8 +123,15 @@ the record image.** Ref: `DEVLOG-int8-packed.md`.
 
 ### MUSE-2 — Muse-Glimmer + official DFlash assistant · [#25](../../issues/25)
 
-Now working with graphs on (≥ +29 % decode, acceptance 2.82–3.18). Remaining:
-B=4, the TP=1 path, and dropping the obsolete RBLOCK workaround. Refs:
+Now working with graphs on (≥ +29 % decode, acceptance 2.82–3.18). ~~B=4~~ —
+**B=4 gated + shipped 2026-08-27** (devlog: "VERDICT: SHIPPED · GATE: same A/B at
+B=4"; 1.23× at B=4 vs 1.59× at B=1, hybrid Triton −4.5 % noted); the roadmap
+line was stale. **Remaining (each its own session):** the TP=1 path (boot-OOM
+investigation; OOM snapshot + history-armed repro documented, stack capture
+broken on this stack) and the `TORCHINDUCTOR_DYNAMIC_SCALE_RBLOCK=0` workaround
+drop — a real triton-gfx906 fork fix: variant compile hits
+`AttributeError: 'NoneType' object has no attribute '__code__'`
+(`get_jit_fn_file_line` → `JITCallable.fn is None`), first compile fine. Refs:
 `DEVLOG-muse-glimmer.md`, `DEVLOG-fa-noncausal.md`.
 
 ### FA-STRUCT — remaining FA decode headroom (structural) · [#28](../../issues/28)
