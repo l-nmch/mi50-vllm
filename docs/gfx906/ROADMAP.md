@@ -157,10 +157,6 @@ Ref: `DEVLOG-nemotron-h.md`.
 In-repo recipes are done; the remaining edit is the protected file plus the
 session `canary.sh` line.
 
-### GEMMA4-1f — templated reference gate for Gemma-4 / Muse-Glimmer · [#24](../../issues/24)
-
-Record a templated reference (or decide `ift_chat_gate.py` is the gate and drop
-the PPL form). Ref: `benchmarks/kernels/gfx906/ift_chat_gate.py`.
 
 ### UPR-1 — upstream queue (vLLM): U1–U5 · [#32](../../issues/32)
 

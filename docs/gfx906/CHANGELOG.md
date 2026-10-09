@@ -8,6 +8,22 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (GEMMA4-1f closed — the decision branch: ift_chat_gate.py is the gate; the PPL form is dropped for IFT checkpoints)
+
+### GEMMA4-1f — templated reference gate for Gemma-4 / Muse-Glimmer · [#24](../../issues/24)
+
+Decision taken (the item\'s own alternative): **`benchmarks/kernels/gfx906/
+ift_chat_gate.py` is the gate for instruction-tuned checkpoints; the in-process
+prompt-logprob PPL form is dropped for them.** Evidence (GEMMA4-1, 2026-09-15,
+recorded in the tool\'s docstring): raw text scores PPL 84261 (362/363 top-20
+misses) and templating makes it worse (1278491) — prompt-logprob PPL asks the
+model to predict the *user\'s* tokens, which an IFT model was never trained to
+model; both numbers are artifacts. The gate = templated prompts + greedy
+continuation + first-token top-k logprobs, run under two configurations for
+parity (used today for the W8A16 vs fp16 pair). A recorded templated reference
+for the specific checkpoints remains a per-bring-up task when the AWQ Gemma-4 is
+next resident (it is not on this box).
+
 ## 2026-10-09 (UPR-3 done — the top-k runtime-width IMA is reported upstream as vllm#60829)
 
 ### UPR-3 — report upstream: top-k kernel memory corruption above width 8192 · [#37](../../issues/37)
