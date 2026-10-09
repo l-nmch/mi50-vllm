@@ -266,6 +266,9 @@ class DFlashSpeculator(DraftModelSpeculator):
         cudagraph_runtime_mode: CUDAGraphMode = CUDAGraphMode.NONE,
     ) -> torch.Tensor:
         batch_descriptor = BatchDescriptor(num_tokens=num_tokens)
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            torch.cuda.synchronize()
+            logger.warning("[DBG_B1] DEVICE SYNC OK (pre model call)")
         with set_forward_context(
             attn_metadata,
             self.vllm_config,
@@ -280,6 +283,13 @@ class DFlashSpeculator(DraftModelSpeculator):
                 positions=self.input_buffers.positions[:num_tokens],
                 inputs_embeds=None,
             )
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            try:
+                torch.cuda.synchronize()
+                logger.warning("[DBG_B2] DEVICE SYNC OK (post with-block exit)")
+            except Exception as _se:
+                logger.warning("[DBG_B2] DEVICE SYNC FAILED: %s", _se)
+                raise
         return last_hidden_states
 
     def _generate_draft(
