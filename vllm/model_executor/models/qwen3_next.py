@@ -6,6 +6,8 @@ from collections.abc import Iterable
 from itertools import islice
 
 import os
+from vllm.logger import init_logger as _il  # noqa: E402
+logger = _il(__name__)  # noqa: E402
 
 import torch
 from torch import nn
