@@ -48,13 +48,6 @@ parameters", so a per-parameter offloader has nothing to move. The mmap *is* the
 eviction-pressure experiment exists here — the only local contribution is the served host-memory
 profile. Ref: `DEVLOG-qwen38-flash-qsa.md` (2026-10-05).
 
-### UP-1 — upstream the mamba `align` seed fix (V2-MAMBA-1) · [#10](../../issues/10)
-
-One line (+assert) in `mamba_hybrid.py` `add_request`; the bug is live upstream
-and only masked there. Lead the PR with the failing unit test (no GPU model
-needed). Human owner required (`AGENTS.md` §1). Ref:
-`DEVLOG-v2-mamba-align.md`.
-
 ### UP-2 — upstream fp16 QSA for Qwen3.8-Flash-Next · [#11](../../issues/11)
 
 Feature, not bugfix; on gfx906 also a 4.4× kernel win. Shared

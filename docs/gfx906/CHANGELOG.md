@@ -8,6 +8,22 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (UP-1 closed SUPERSEDED — upstream fixed the mamba align seed first)
+
+### UP-1 — upstream the mamba `align` seed fix (V2-MAMBA-1) · [#10](../../issues/10)
+
+Upstream main already carries the fix: `3d6853b3 [Bugfix] Seed hybrid mamba
+state index with mamba_block_size on prefix-cache hits (#55601)`, verified on
+`origin/main` at `19c0bed5` (fetched 2026-10-09); issue #55600 (the verbatim
+report of this bug) was closed completed on 2026-10-07. The seed line on main
+now reads `// mamba_block_size`. **No PR from this fork:** the §1 duplicate
+check found the same one-liner already merged, plus two stale duplicates still
+open (#55507, #53798) — a third would be busywork. Our local fix (V2-MAMBA-1,
+`213c306987` / backport `c57c40cd12`: same one-liner + assert, plus the failing
+unit test `assert 287 == 5` and the bit-identical serving A/B) predates the
+upstream merge and is already in the fork\'s trees; nothing to port. Ref:
+`DEVLOG-v2-mamba-align.md`.
+
 ## 2026-10-06 (GDN-1 closed — the "red" gate was the test's indexing, and all four guards are live)
 
 ### GDN-1 — SYV-10 bounds-port test coverage · [#20](../../issues/20)
