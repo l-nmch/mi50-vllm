@@ -732,12 +732,33 @@ class Worker(WorkerBase):
                 capture_reserve = int(
                     os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES", 3 << 30)
                 )
+                # (d) the GPTQ dequant scratch (`temp_dq`): weight-shaped,
+                #     allocated at the first quantized GEMM, sized by the
+                #     LARGEST weight matrix (the lm_head: vocab x hidden x 2
+                #     bytes ~ 2.4 GiB on this model; the project's own
+                #     root-cause note lists it among the unprofiled headroom
+                #     consumers). Computed from the model config.
+                try:
+                    _hf = self.model_config.hf_config
+                    quant_scratch = int(
+                        os.environ.get(
+                            "VLLM_GFX906_KV_QUANT_SCRATCH_BYTES",
+                            getattr(_hf, "vocab_size", 0)
+                            * getattr(_hf, "hidden_size", 0)
+                            * 2,
+                        )
+                    )
+                except Exception:
+                    quant_scratch = int(
+                        os.environ.get("VLLM_GFX906_KV_QUANT_SCRATCH_BYTES", 0)
+                    )
                 available_physical = max(
                     total_now
                     - fa_reserve
                     - platform_reserve
                     - frag_reserve
                     - capture_reserve
+                    - quant_scratch
                     - real_consumed,
                     0,
                 )
@@ -746,8 +767,8 @@ class Worker(WorkerBase):
                     "gfx906 KV sizing (#16.3): budget-available %s GiB vs "
                     "physical-available %s GiB (real consumed %s GiB; FA "
                     "working-set reserve %s GiB; platform %s GiB; "
-                    "fragmentation %s GiB; capture reserve %s GiB) -> "
-                    "sizing from %s GiB",
+                    "fragmentation %s GiB; capture reserve %s GiB; quant "
+                    "scratch %s GiB) -> sizing from %s GiB",
                     format_gib(max(self.requested_memory - non_kv_accounted, 0)),
                     format_gib(available_physical),
                     format_gib(real_consumed),
@@ -755,6 +776,7 @@ class Worker(WorkerBase):
                     format_gib(platform_reserve),
                     format_gib(frag_reserve),
                     format_gib(capture_reserve),
+                    format_gib(quant_scratch),
                     format_gib(available),
                 )
             except Exception as exc:  # noqa: BLE001 - fall back to the budget math
