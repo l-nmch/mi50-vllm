@@ -720,11 +720,24 @@ class Worker(WorkerBase):
                 frag_reserve = int(
                     os.environ.get("VLLM_GFX906_KV_FRAG_RESERVE_BYTES", 1 << 29)
                 )
+                # (c) post-sizing growth: the real CUDA-graph captures and the
+                #     late-boot stages allocate AFTER the KV pool and are not
+                #     visible to this snapshot (they are what the disabled
+                #     estimate pass used to stand in for). Measured value on
+                #     this configuration (27B-PTQR + factory draft, TP4,
+                #     262144/seq16, capture list [1..128]): ~3.1 GiB
+                #     (total-drawn at the FA demand minus the construction
+                #     here minus the container baseline). Datasheet-style:
+                #     override per config via the env.
+                capture_reserve = int(
+                    os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES", 3 << 30)
+                )
                 available_physical = max(
                     total_now
                     - fa_reserve
                     - platform_reserve
                     - frag_reserve
+                    - capture_reserve
                     - real_consumed,
                     0,
                 )
@@ -733,13 +746,15 @@ class Worker(WorkerBase):
                     "gfx906 KV sizing (#16.3): budget-available %s GiB vs "
                     "physical-available %s GiB (real consumed %s GiB; FA "
                     "working-set reserve %s GiB; platform %s GiB; "
-                    "fragmentation %s GiB) -> sizing from %s GiB",
+                    "fragmentation %s GiB; capture reserve %s GiB) -> "
+                    "sizing from %s GiB",
                     format_gib(max(self.requested_memory - non_kv_accounted, 0)),
                     format_gib(available_physical),
                     format_gib(real_consumed),
                     format_gib(fa_reserve),
                     format_gib(platform_reserve),
                     format_gib(frag_reserve),
+                    format_gib(capture_reserve),
                     format_gib(available),
                 )
             except Exception as exc:  # noqa: BLE001 - fall back to the budget math
