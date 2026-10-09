@@ -671,10 +671,43 @@ class Worker(WorkerBase):
         )
         self.cudagraph_memory_estimate = cudagraph_memory_estimate
 
-        self.available_kv_cache_memory_bytes = (
-            self.requested_memory
-            - profile_result.non_kv_cache_memory
-            - cudagraph_memory_estimate_applied
+        # gfx906 fork fix #16: the profiling snapshot predates the real CUDA-graph
+        # captures; those pools are never counted in profile_result, so with the
+        # graph-memory estimate disabled the auto-sized KV cache overshoots real
+        # free memory and OOMs inside allocate_kv_cache. Anchor the non-KV
+        # footprint on the REAL device state read here (post-capture; torch
+        # mem_get_info is reliable on ROCm per #44825), keeping the profiling
+        # number as a floor and reserving a margin for first-request runtime
+        # peaks (spec sampler JIT buffers etc., ~2 GiB observed on gfx906).
+        non_kv_accounted = (
+            profile_result.non_kv_cache_memory + cudagraph_memory_estimate_applied
+        )
+        non_kv_effective = non_kv_accounted
+        if current_platform.is_rocm():
+            try:
+                free_now = torch.cuda.mem_get_info()[0]
+                real_consumed = max(self.init_snapshot.free_memory - free_now, 0)
+                safety = int(
+                    os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", 2 * 1024**3)
+                )
+                non_kv_effective = max(non_kv_accounted, real_consumed + safety)
+                logger.info_once(
+                    "gfx906 KV accounting fix (#16): non-KV effective %s GiB "
+                    "(real consumed %s GiB + safety %s GiB; profiling said %s GiB)",
+                    format_gib(non_kv_effective),
+                    format_gib(real_consumed),
+                    format_gib(safety),
+                    format_gib(non_kv_accounted),
+                )
+            except Exception as exc:  # noqa: BLE001 - fall back to the stock math
+                logger.warning(
+                    "gfx906 KV accounting fix unavailable (%s); using the "
+                    "profiling estimate only",
+                    exc,
+                )
+
+        self.available_kv_cache_memory_bytes = max(
+            self.requested_memory - non_kv_effective, 0
         )
 
         unrequested_memory = self.init_snapshot.free_memory - self.requested_memory
