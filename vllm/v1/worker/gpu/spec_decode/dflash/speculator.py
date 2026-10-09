@@ -444,6 +444,11 @@ class DFlashSpeculator(DraftModelSpeculator):
             # asymmetric) reaches the draft's RoPE and faults. Zero the slice for
             # the dummy — positions of 0 are valid and the pass is shape-only.
             self.context_positions[:num_target_tokens].zero_()
+            # df2-int8 pairing fix: the draft's own input positions are filled
+            # by prepare_dflash_inputs on the non-dummy path only; this branch
+            # calls _generate_draft directly, so a stale buffer reaches the
+            # draft's RoPE (wild values -> aperture). Zero for the dummy.
+            self.input_buffers.positions[:num_query_tokens].zero_()
             self.model.precompute_and_store_context_kv(
                 self.hidden_states[:num_target_tokens],
                 self.context_positions[:num_target_tokens],
