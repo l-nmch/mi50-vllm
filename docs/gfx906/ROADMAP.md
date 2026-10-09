@@ -138,10 +138,15 @@ copy-free. Ref: `DEVLOG-fa-attention.md`.
 
 ### INT8-PACKED-1 — finish pack-quantized int8/W8A16 support · [#23](../../issues/23)
 
-The checkpoint loads and generates (2-line `embed_tokens` wiring fix). Remaining:
-templated numerics gate vs bf16, a serving/perf measurement, the same wiring gap
-in `qwen3_5_mtp.py`, then the DFlash2 INT8 pairing arm. Ref:
-`DEVLOG-int8-packed.md`.
+**Progress 2026-10-09:** (_1_) `qwen3_5_mtp.py` wiring gap fixed (quant_config +
+prefix; latent for this checkpoint); (_2_) **numerics gate PASS** — templated
+first-token top-5 vs the fp16 reference: identical token sets, logprobs within
+~0.1-0.3 nats, one near-tie top-1 flip (760/1421, both ~-0.9) noted; (_3_)
+**serving/perf measured**: target-alone @ TP2/8k = C1 **31.5/31.6** tok/s, C8
+144.7 agg, KV 197,089. **Remaining: the DFlash2 INT8 pairing arm** (W8 draft
+loads and the target alone is healthy, but the pair faults — two located sites,
+debug state + staged `get_draft_quant_config` fix in `DEVLOG-int8-packed.md`
+follow-up and `concepts` wiki; a focused session). Ref: `DEVLOG-int8-packed.md`.
 
 ### MUSE-2 — Muse-Glimmer + official DFlash assistant · [#25](../../issues/25)
 
