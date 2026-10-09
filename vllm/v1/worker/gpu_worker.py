@@ -697,16 +697,16 @@ class Worker(WorkerBase):
         available = max(self.requested_memory - non_kv_accounted, 0)
         if current_platform.is_rocm():
             try:
-                from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FABackend
+                from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl
 
                 free_now, total_now = torch.cuda.mem_get_info()
                 real_consumed = max(self.init_snapshot.free_memory - free_now, 0)
                 # (a) the gfx906 FA's lazy long-context working set (K/V
                 #     gather buffers + kv_split transient), computed from the
-                #     geometry the backend registered at build time (#16.3);
+                #     geometry the impl registered at build time (#16.3);
                 #     it is allocated AFTER the KV pool, so it must be
                 #     reserved up front (see the FA's M3/F3 headroom note).
-                fa_reserve = Gfx906FABackend.gather_reserve_bytes(
+                fa_reserve = Gfx906FAImpl.gather_reserve_bytes(
                     num_seqs=self.scheduler_config.max_num_seqs,
                     max_model_len=self.model_config.max_model_len,
                 )
