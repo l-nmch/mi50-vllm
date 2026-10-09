@@ -306,10 +306,14 @@ class DFlashQwen3Attention(nn.Module):
             v = v * self.v_scale
         v = v.to(torch.float16)
         attn_output = self.attn(q, k, v)
-        attn_output = attn_output.to(self.o_proj.weight.dtype)
+        # Quantized drafts (W8 pack-quantized o_proj) have no dense `.weight`;
+        # fall back to the drafter compute dtype (fp32 on gfx906).
+        _op_w = getattr(self.o_proj, "weight", None)
+        _op_dtype = _op_w.dtype if _op_w is not None else torch.float32
+        attn_output = attn_output.to(_op_dtype)
         output, _ = self.o_proj(attn_output)
-        if output.dtype != self.o_proj.weight.dtype:
-            output = output.to(self.o_proj.weight.dtype)
+        if output.dtype != _op_dtype:
+            output = output.to(_op_dtype)
         return output
 
 
