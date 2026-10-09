@@ -298,6 +298,14 @@ class DFlashSpeculator(DraftModelSpeculator):
             num_tokens_across_dp,
             cudagraph_runtime_mode,
         )
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            logger.warning(
+                "[DBG_A] model-returned rows=%s | ids %s..%s | embed_scale=%s",
+                last_hidden_states.shape[0],
+                int(self.input_buffers.input_ids[:num_tokens_padded].min()),
+                int(self.input_buffers.input_ids[:num_tokens_padded].max()),
+                getattr(self.model, "input_embedding_scale", "n/a"),
+            )
         num_sample = num_reqs * self.num_speculative_steps
         if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
             try:
