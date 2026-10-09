@@ -406,13 +406,27 @@ class DFlashQwen3DecoderLayer(nn.Module):
             residual = hidden_states
             hidden_states = self.input_layernorm(hidden_states)
 
+        import os as _o3
+        _dbg = _o3.environ.get("VLLM_DF2_DEBUG_IDX") == "1"
+        if _dbg:
+            logger.warning("[DBG_LMLP %x] pre-attn h %.4f..%.4f", id(self) & 0xffff,
+                           float(hidden_states.min()), float(hidden_states.max()))
         hidden_states = self.self_attn(
             positions=positions,
             hidden_states=hidden_states,
         )
+        if _dbg:
+            logger.warning("[DBG_LMLP %x] post-attn h %.4f..%.4f", id(self) & 0xffff,
+                           float(hidden_states.min()), float(hidden_states.max()))
 
         hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
+        if _dbg:
+            logger.warning("[DBG_LMLP %x] post-ln2 h %.4f..%.4f", id(self) & 0xffff,
+                           float(hidden_states.min()), float(hidden_states.max()))
         hidden_states = self.mlp(hidden_states)
+        if _dbg:
+            logger.warning("[DBG_LMLP %x] post-mlp h %.4f..%.4f", id(self) & 0xffff,
+                           float(hidden_states.min()), float(hidden_states.max()))
         return hidden_states, residual
 
 
