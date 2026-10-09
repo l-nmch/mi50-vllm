@@ -295,6 +295,17 @@ class DFlashQwen3Attention(nn.Module):
             k.view(*k_shape[:-1], k_shape[-1] // self.head_dim, self.head_dim)
         ).view(k_shape)
 
+        import os as _o2
+        if _o2.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            try:
+                logger.warning(
+                    "[DBG_DROPE] positions %s..%s %s | q %s %s %s..%s | k %s %s",
+                    int(positions.min()), int(positions.max()), tuple(positions.shape),
+                    tuple(q.shape), q.dtype, float(q.min()), float(q.max()),
+                    tuple(k.shape), k.dtype,
+                )
+            except Exception as _e:
+                logger.warning("[DBG_DROPE] dump failed: %s", _e)
         q, k = self.rotary_emb(positions, q, k)
 
         # gfx906 backport (freeze #2): the FA runs against the fp16 shared KV
