@@ -741,6 +741,16 @@ class DFlashQwen3Model(nn.Module):
         cos_sin_cache = self._rope_cos_sin_cache
         if cos_sin_cache.dtype != all_k_flat.dtype:
             cos_sin_cache = cos_sin_cache.to(dtype=all_k_flat.dtype)
+        import os as _o
+        if _o.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            _c = cos_sin_cache
+            logger.warning(
+                "[DBG_ROPE] pos %s..%s (%s) | k_flat %s %s %s..%s | cache %s %s %s..%s | head=%s neox=%s raw_cache_shape=%s",
+                int(positions_repeated.min()), int(positions_repeated.max()), tuple(positions_repeated.shape),
+                tuple(all_k_flat.shape), all_k_flat.dtype, float(all_k_flat.min()), float(all_k_flat.max()),
+                tuple(_c.shape), _c.dtype, float(_c.min()), float(_c.max()),
+                self._rope_head_size, self._rope_is_neox, tuple(self._rope_cos_sin_cache.shape),
+            )
         ops.rotary_embedding(
             positions_repeated,
             all_k_flat,
