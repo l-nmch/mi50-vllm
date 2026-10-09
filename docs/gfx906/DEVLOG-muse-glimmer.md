@@ -800,6 +800,17 @@ order, before ever reaching the OOM site:
    `AttributeError: 'NoneType' object has no attribute '__code__'`
    (`get_jit_fn_file_line` → `JITCallable.fn is None`) — first compile
    fine, the *variant* compile broken.
+   **RESOLVED 2026-10-09 (rblock-drop, MUSE-2):** the workaround is
+   **obsolete on the 0.31 line** — A/B on identical Muse boots
+   (TP=2/8192/util .90/seq2/kv 2G, no env): BOTH the current record
+   image AND the unfixed `0.31.0-73d7a2ec65.overlay` reach
+   `Application startup complete` without the env; the September crash
+   does not reproduce on the current torch 2.13.0+gfx906.2026.08.02 /
+   triton 3.8.0 stack. Nothing to drop in live recipes (the env lives in
+   prose only). Defense-in-depth guard for the crash site staged at
+   `patch-stage/it-rblock-fix/` (`FunctionRewriter._get_jit_fn_file_line`
+   falls back when the callable has no source) — opportunistic, not
+   required by any current repro.
 
 ## Notes / pending
 

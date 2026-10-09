@@ -126,13 +126,13 @@ the record image.** Ref: `DEVLOG-int8-packed.md`.
 Now working with graphs on (≥ +29 % decode, acceptance 2.82–3.18). ~~B=4~~ —
 **B=4 gated + shipped 2026-08-27** (devlog: "VERDICT: SHIPPED · GATE: same A/B at
 B=4"; 1.23× at B=4 vs 1.59× at B=1, hybrid Triton −4.5 % noted); the roadmap
-line was stale. **Remaining (each its own session):** the TP=1 path (boot-OOM
-investigation; OOM snapshot + history-armed repro documented, stack capture
-broken on this stack) and the `TORCHINDUCTOR_DYNAMIC_SCALE_RBLOCK=0` workaround
-drop — a real triton-gfx906 fork fix: variant compile hits
-`AttributeError: 'NoneType' object has no attribute '__code__'`
-(`get_jit_fn_file_line` → `JITCallable.fn is None`), first compile fine. Refs:
-`DEVLOG-muse-glimmer.md`, `DEVLOG-fa-noncausal.md`.
+line was stale. **Remaining:** ~~the RBLOCK workaround drop~~ — **DONE 2026-10-09: obsolete on
+the 0.31 line** (identical Muse boots pass without the env on BOTH the current and
+the unfixed image; no repro on torch 2.13.0+gfx906 / triton 3.8.0; guard staged at
+`patch-stage/it-rblock-fix/` as optional hardening); and the TP=1 path (boot-OOM
+investigation; OOM snapshot + history-armed repro documented, stack capture broken
+on this stack — note the spec recipe is TP=2 by design, TP=1 OOMs on the weights
+alone). Refs: `DEVLOG-muse-glimmer.md`, `DEVLOG-fa-noncausal.md`.
 
 ### FA-STRUCT — remaining FA decode headroom (structural) · [#28](../../issues/28)
 
