@@ -840,6 +840,8 @@ class DFlashQwen3Model(nn.Module):
         hidden_states, _ = self.norm(hidden_states, residual)
         if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
             logger.warning("[DBG_FN] post-final-norm h %.4f..%.4f", float(hidden_states.min()), float(hidden_states.max()))
+            torch.cuda.synchronize()
+            logger.warning("[DBG_FN] post-final-norm DEVICE SYNC OK")
         return hidden_states
 
     def _preprocess(

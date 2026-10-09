@@ -299,6 +299,13 @@ class DFlashSpeculator(DraftModelSpeculator):
             cudagraph_runtime_mode,
         )
         if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            try:
+                torch.cuda.synchronize()
+                logger.warning("[DBG_A] DEVICE SYNC OK (post model, pre gather)")
+            except Exception as _se:
+                logger.warning("[DBG_A] DEVICE SYNC FAILED: %s", _se)
+                raise
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
             logger.warning(
                 "[DBG_A] model-returned rows=%s | ids %s..%s | embed_scale=%s",
                 last_hidden_states.shape[0],
