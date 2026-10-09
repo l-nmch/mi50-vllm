@@ -706,7 +706,12 @@ class Worker(WorkerBase):
                 #     geometry the impl registered at build time (#16.3);
                 #     it is allocated AFTER the KV pool, so it must be
                 #     reserved up front (see the FA's M3/F3 headroom note).
-                fa_reserve = Gfx906FAImpl.gather_reserve_bytes(
+                #     x2 generations: the FA keeps up to two resident
+                #     capture-baked generations ("retired ... stays
+                #     resident"; expected <= 1 retired) because the target
+                #     and draft attention geometries differ in width; both
+                #     are live during the capture sequence.
+                fa_reserve = 2 * Gfx906FAImpl.gather_reserve_bytes(
                     num_seqs=self.scheduler_config.max_num_seqs,
                     max_model_len=self.model_config.max_model_len,
                 )
@@ -737,15 +742,21 @@ class Worker(WorkerBase):
                 #     LARGEST weight matrix (the lm_head: vocab x hidden x 2
                 #     bytes ~ 2.4 GiB on this model; the project's own
                 #     root-cause note lists it among the unprofiled headroom
-                #     consumers). Computed from the model config.
+                #     consumers). Computed from the model config (the VL
+                #     wrapper keeps the text dims under text_config).
                 try:
                     _hf = self.model_config.hf_config
+                    _txt = getattr(_hf, "text_config", _hf)
+                    _vocab = getattr(_txt, "vocab_size", 0) or getattr(
+                        _hf, "vocab_size", 0
+                    )
+                    _hidden = getattr(_txt, "hidden_size", 0) or getattr(
+                        _hf, "hidden_size", 0
+                    )
                     quant_scratch = int(
                         os.environ.get(
                             "VLLM_GFX906_KV_QUANT_SCRATCH_BYTES",
-                            getattr(_hf, "vocab_size", 0)
-                            * getattr(_hf, "hidden_size", 0)
-                            * 2,
+                            _vocab * _hidden * 2,
                         )
                     )
                 except Exception:
