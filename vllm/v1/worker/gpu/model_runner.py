@@ -2028,7 +2028,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             )
         elif not (dummy_run and skip_attn_for_dummy_run):
             assert slot_mappings is not None
-            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1" and slot_mappings_by_layer is not None:
                 _sm = slot_mappings_by_layer
                 _n_wild = 0
                 _gmin = None
