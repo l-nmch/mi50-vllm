@@ -361,6 +361,47 @@ class DFlashSpeculator(DraftModelSpeculator):
         mm_inputs: tuple[list[torch.Tensor], torch.Tensor] | None = None,
         is_profile: bool = False,
     ) -> torch.Tensor:
+        # VLLM_DF2_DEBUG_IDX=1: dump warmup input-index stats (wild-index fault class).
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            _dn = getattr(self, "_dbg_idx_n", 0)
+            if _dn < 4:
+                self._dbg_idx_n = _dn + 1
+                try:
+                    import torch as _t
+
+                    ti = getattr(input_batch, "token_ids_cpu", None)
+                    if ti is not None:
+                        print(
+                            f"[DBG_IDX {_dn}] dummy={dummy_run} profile={is_profile} "
+                            f"token_ids min={int(ti.min())} max={int(ti.max())} shape={tuple(ti.shape)}",
+                            flush=True,
+                        )
+                    for _nm in (
+                        "seq_lens",
+                        "seq_lens_cpu_upper_bound",
+                        "query_start_loc",
+                        "num_computed_tokens",
+                        "num_tokens_no_spec",
+                    ):
+                        _v = getattr(input_batch, _nm, None)
+                        if isinstance(_v, _t.Tensor):
+                            print(
+                                f"[DBG_IDX {_dn}] ib.{_nm} min={int(_v.min())} max={int(_v.max())}",
+                                flush=True,
+                            )
+                    for _nm, _v in (
+                        ("num_sampled", num_sampled),
+                        ("num_rejected", num_rejected),
+                        ("next_prefill_tokens", next_prefill_tokens),
+                        ("last_sampled", last_sampled),
+                    ):
+                        if isinstance(_v, _t.Tensor):
+                            print(
+                                f"[DBG_IDX {_dn}] {_nm} min={int(_v.min())} max={int(_v.max())} shape={tuple(_v.shape)}",
+                                flush=True,
+                            )
+                except Exception as e:  # noqa: BLE001
+                    print(f"[DBG_IDX {_dn}] dump failed: {e}", flush=True)
         num_reqs = input_batch.num_reqs
         num_target_tokens = input_batch.num_tokens
         num_query_tokens = num_reqs * self.num_query_per_req
