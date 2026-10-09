@@ -21,6 +21,7 @@ Usage:
         benchmarks/kernels/gfx906/ift_chat_gate.py
 
 Env: BENCH_MODEL (required), BENCH_TOP_K (default 5), BENCH_MAX_TOKENS (default 16),
+BENCH_TP (default 1; set 2 to gate a model that cannot fit one MI50),
 ATTN_BACKEND (optional, forwarded to LLM(attention_backend=...)), and the usual
 VLLM_* / VLLM_USE_V2_MODEL_RUNNER knobs. Prompts can be overridden with BENCH_PROMPTS
 (one per line, newline-escaped with \\n as literal).
@@ -54,6 +55,7 @@ def main() -> None:
         dtype=os.environ.get("BENCH_DTYPE", "float16"),
         seed=0,
         attention_backend=ab,
+        tensor_parallel_size=int(os.environ.get("BENCH_TP", "1")),
     )
     tok = llm.get_tokenizer()
     if not getattr(tok, "chat_template", None):
