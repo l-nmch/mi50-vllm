@@ -23,12 +23,6 @@ E=256, topk=8, hidden=2048, W4A16 group-128 experts; B=1 decode step
 
 ## Now — user-requested / high priority
 
-### QSA-FN-13 — report the pinned-id hazard upstream (#57497) · [#8](../../issues/8)
-
-Two PLE id-bug classes (stale/uninitialised pinned ids; the capture-time
-`0xff80ff80…` variant) transfer to upstream's pinned mechanism. **Deliverable:** a
-comment/issue on `vllm-project/vllm#57497` with the mechanism and the
-fold-and-warn recommendation. Cheap, upstream value.
 
 ### QSA-FN-15 — PLE offload comparison (bespoke mmap vs upstream pinned/UVA) · [#9](../../issues/9)
 

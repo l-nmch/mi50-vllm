@@ -8,6 +8,17 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (QSA-FN-13 done — the pinned-id hazard is reported on vllm#57497)
+
+### QSA-FN-13 — report the pinned-id hazard upstream (#57497) · [#8](../../issues/8)
+
+Posted as comment 6076249392 on `vllm-project/vllm#57497` (2026-10-09): the two
+producer classes (`-1` sentinel from the drafter's `sample_idx_mapping`;
+unwritten pinned buffers delivering `0xff80ff80...` on the compile path), the
+fold-and-warn recommendation over raise/clamp (row-0 fold, warn-once with span
+and count, strict env for the raise), and the harness offer. The issue was
+closed, but the report stands for the pinned mechanism that landed.
+
 ## 2026-10-09 (GEMMA4-1f closed — the decision branch: ift_chat_gate.py is the gate; the PPL form is dropped for IFT checkpoints)
 
 ### GEMMA4-1f — templated reference gate for Gemma-4 / Muse-Glimmer · [#24](../../issues/24)
