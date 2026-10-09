@@ -27,6 +27,9 @@
 from collections.abc import Iterable
 from typing import ClassVar
 
+import os
+import sys
+
 import torch
 from torch import nn
 
@@ -444,6 +447,9 @@ class Qwen3_5ForCausalLMBase(
         return loader.load_weights(weights, mapper=self.hf_to_vllm_mapper)
 
     def get_mrope_input_positions(
+        import os as _os2, sys as _sys2
+        if _os2.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            print("[DBG_MROPE] called len(input_tokens)=%s" % len(input_tokens), file=_sys2.stderr, flush=True)
         self,
         input_tokens: list[int],
         mm_features: list[MultiModalFeatureSpec],
