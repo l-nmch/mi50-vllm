@@ -1,7 +1,7 @@
 // dot4_gemm v3: per-token/per-channel W8A8 — full-K int32 accumulation,
 // single epilogue scale. c[m,n] = acc_i32[m,n] * a_s[m] * b_s[n].
-// A [M,K] i8 (per-token scale), B [N,K] i8 (per-column scale), both
-// zp-pre-applied signed quads, K-fast. Epilogue-only rescale frees the
+// A [M,K] i8 (per-token scale), K-fast. B = TILED canonical [K/16][N][16B]
+// (per-column scale), zp-pre-applied signed quads. Epilogue-only rescale frees the
 // fp32 accumulator array -> big register tiles viable.
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
@@ -31,7 +31,8 @@ __global__ void dot4_gemm(const int8_t* __restrict__ A,
 
     const int Kq = K >> 2;
     const int32_t* A32 = reinterpret_cast<const int32_t*>(A);
-    const int32_t* B32 = reinterpret_cast<const int32_t*>(B);
+    // B = TILED canonical layout [K/16][N][16B]: 16B block (kc,n) at int4 index kc*N+n
+    const int4* Bt4 = reinterpret_cast<const int4*>(B);
 
     int acc[TM][TN];
 #pragma unroll
@@ -58,8 +59,8 @@ __global__ void dot4_gemm(const int8_t* __restrict__ A,
             if (r < CN) {
                 int col = bn + r;
                 if (col < N) {
-                    *(int4*)&sB[r * 33 + q4] =
-                        *(const int4*)&B32[(long)col * Kq + kt + q4];
+                    const long kc = (long)((kt + q4) >> 2);
+                    *(int4*)&sB[r * 33 + q4] = Bt4[kc * N + col];
                 } else {
                     *(int4*)&sB[r * 33 + q4] = make_int4(0, 0, 0, 0);
                 }
@@ -218,7 +219,7 @@ __global__ void dot4_gemm_pg(const int8_t* __restrict__ A,
     const int Kq = K >> 2;          // quads per row
     const int G = K >> 7;           // groups (128 = 32 quads)
     const int32_t* A32 = reinterpret_cast<const int32_t*>(A);
-    const int32_t* B32 = reinterpret_cast<const int32_t*>(B);
+    const int4* Bt4 = reinterpret_cast<const int4*>(B);  // TILED [K/16][N][16B]
 
     int acc[TM][TN];
     float part[TM][TN];
@@ -244,10 +245,10 @@ __global__ void dot4_gemm_pg(const int8_t* __restrict__ A,
             }
             if (r < CN) {
                 int col = bn + r;
-                if (col < N)
-                    *(int4*)&sB[r * 33 + q4] =
-                        *(const int4*)&B32[(long)col * Kq + kt + q4];
-                else
+                if (col < N) {
+                    const long kc = (long)((kt + q4) >> 2);
+                    *(int4*)&sB[r * 33 + q4] = Bt4[kc * N + col];
+                } else
                     *(int4*)&sB[r * 33 + q4] = make_int4(0, 0, 0, 0);
             }
         }

@@ -1,127 +1,141 @@
-// dot4 GEMV v2 (corrected): skinny decode path for gfx906 (MI50 / Vega 20),
-// M <= 8. Reads the SAME col-mode dot4 layout as dot4_gemm_44
-// (../dot4_serve/dot4_serve.cu):
-//   A [M,K] i8 (K-fast) + As [M] f16 (per-row scale)   -- dot4_act_quant_f16
-//   B [N,K] i8 (K-fast) + Bs [N] f16 (per-column scale) -- _dot4_b/_dot4_bs
-//   C [M,N] f16  =  (sum_k A[m,k]*B[n,k]) * As[m] * Bs[n]
+// dot4_gemv_lanecol.cu -- lane-per-column int8 GEMV for M<=8 on gfx906 (Vega20)
 //
-// v2 vs v1: v1 staged ALL of A in LDS (sA[M][MAXKQ] = 40KB @ M=8) -> 1 block/CU
-// -> M=8 was 9x slower than M=1. v2 reads A into REGISTERS (reused across the
-// block's COLS columns) so LDS is only the M*COLS reduce buffer -> many
-// blocks/CU. B is streamed from global exactly once per (col, quad).
+// Contract (your col-mode):  C[m,n] = f16( (sum_k A[m,k]*B[n,k]) * As[m] * Bs[n] )
 //
-// Correctness note (the bug this revision fixes): the per-thread partial must
-// be [M][COLS] (one accumulator per output element), NOT [M] — collapsing the
-// column dimension sums all of the block's B rows into one value (constant
-// per-row offsets in the micro test).
+// What is different from the current dot4_gemv:
+//   * lane = output column. No cross-lane reduction, no per-column LDS tree.
+//   * A is wave-uniform, so the compiler can read it with s_load (scalar unit) and use it as an
+//     SGPR operand of v_dot4_i32_i8.  Zero VMEM traffic for A; A is touched once per 64 columns
+//     instead of once per column.
+//   * B is streamed exactly once, 16 B per lane.  With B tiled as [K/16][N][16 B] one wave-load is
+//     1 KB contiguous (see B layout below).
+//   * The W waves of a block split K.  One LDS exchange of M*64 ints per wave at the very end,
+//     one barrier total.  LDS = W*M*64*4 B (16 KB for M=8, W=8).
 //
-// gfx906 constraints (from dot4_serve.cu + ISA page): NO __shfl (HW-exc 0x1016)
-// -> LDS reduce; NO dynamic-shared opt-in (invalid-arg on this stack) -> static;
-// v_dot4_i32_i8 inner (4 int8 MACs/VALU).
+// B layout
+//   default        B[kc*N + n] = 16 bytes W[n][16*kc .. 16*kc+15]   (permute once at load time)
+//   -DB_LAYOUT_NK  keeps the current [N,K] K-fast layout (lane stride = K bytes); use it to A/B the
+//                  layout separately from the dataflow.
+//
+// Requirements: K % (16*W) == 0 (always true for gs128 with W<=8), A padded to M rows,
+//               C zero-init NOT needed (every output written exactly once).
+//
+// STATUS: compile-checked for gfx906 only (hipcc 5.7 / clang 17); not run on hardware.
+
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
-#include <cstdint>
+#include <stdint.h>
 
-#define ASM_DOT4(out, a, b, acc)            \
-    asm("v_dot4_i32_i8 %0, %1, %2, %3"      \
-        : "=v"(out)                          \
-        : "v"(a), "v"(b), "v"(acc))
-
-#define BLOCK 256   // threads per block
-
-// M = activation rows this instantiation handles; COLS = output columns per
-// block (grid.x = N/COLS). M*COLS == 8 keeps the accumulator array bounded.
-template <int M, int COLS>
-__global__ void dot4_gemv(const int8_t* __restrict__ A,
-                          const int8_t* __restrict__ B,
-                          const __half* __restrict__ As,  // [M]
-                          const __half* __restrict__ Bs,  // [N]
-                          __half* __restrict__ C,         // [M,N]
-                          int Mact, int N, int K) {
-    const int Kq = K >> 2;
-    const int tx = threadIdx.x;
-    const int n0 = blockIdx.x * COLS;
-    const int32_t* A32 = reinterpret_cast<const int32_t*>(A);
-    const int32_t* B32 = reinterpret_cast<const int32_t*>(B);
-
-    __shared__ int spart[M * COLS * BLOCK];
-    int32_t partial[M * COLS];
+template <int M>
+__device__ __forceinline__ void chunk_step(int (&acc)[M], const uint4 b,
+                                           const int* __restrict__ A32, int Kq, int kq)
+{
 #pragma unroll
-    for (int i = 0; i < M * COLS; i++) partial[i] = 0;
-
-    // K-split: thread tx handles quads tx, tx+256, ...
-    for (int qt = tx; qt < Kq; qt += BLOCK) {
-        int32_t areg[M];
-#pragma unroll
-        for (int m = 0; m < M; m++) areg[m] = A32[(long)m * Kq + qt];
-#pragma unroll
-        for (int cn = 0; cn < COLS; cn++) {
-            const int n = n0 + cn;
-            if (n >= N) break;
-            const int32_t bq = B32[(long)n * Kq + qt];
-#pragma unroll
-            for (int m = 0; m < M; m++)
-                ASM_DOT4(partial[cn * M + m], areg[m], bq, partial[cn * M + m]);
-        }
-    }
-
-    // ---- LDS block reduce of partial[M*COLS] (no __shfl) ----
-#pragma unroll
-    for (int i = 0; i < M * COLS; i++) spart[i * BLOCK + tx] = partial[i];
-    __syncthreads();
-    if (tx < 4) {
-        int32_t v[M * COLS];
-#pragma unroll
-        for (int i = 0; i < M * COLS; i++) v[i] = 0;
-        for (int j = tx; j < BLOCK; j += 4)
-#pragma unroll
-            for (int i = 0; i < M * COLS; i++) v[i] += spart[i * BLOCK + j];
-#pragma unroll
-        for (int i = 0; i < M * COLS; i++) spart[i * BLOCK + tx] = v[i];
-    }
-    __syncthreads();
-    if (tx == 0) {
-#pragma unroll
-        for (int cn = 0; cn < COLS; cn++) {
-            const int n = n0 + cn;
-            if (n >= N) break;
-            const float bsn = __half2float(Bs[n]);
-#pragma unroll
-            for (int m = 0; m < M; m++) {
-                int32_t s = 0;
-                #pragma unroll
-                for (int j = 0; j < 4; j++) s += spart[(cn * M + m) * BLOCK + j];
-                if (m < Mact)
-                    C[(long)m * N + n] =
-                        __float2half((float)s * __half2float(As[m]) * bsn);
-            }
-        }
+    for (int m = 0; m < M; ++m) {
+        // wave-uniform address -> s_load_dwordx4 ; result lives in SGPRs
+        const int4 a = *reinterpret_cast<const int4*>(A32 + m * Kq + kq);
+        acc[m] = __builtin_amdgcn_sdot4(a.x, (int)b.x, acc[m], false);
+        acc[m] = __builtin_amdgcn_sdot4(a.y, (int)b.y, acc[m], false);
+        acc[m] = __builtin_amdgcn_sdot4(a.z, (int)b.z, acc[m], false);
+        acc[m] = __builtin_amdgcn_sdot4(a.w, (int)b.w, acc[m], false);
     }
 }
 
-#define LAUNCH_GEMV(MV, CV)                                                \
-    extern "C" void dot4_gemv_m##MV(const void* A, const void* B,         \
-                                    const void* As, const void* Bs,       \
-                                    void* C, int M, int N, int K,         \
-                                    hipStream_t s) {                      \
-        dim3 grid((N + CV - 1) / CV);                                     \
-        dot4_gemv<MV, CV><<<grid, BLOCK, 0, s>>>(                         \
-            (const int8_t*)A, (const int8_t*)B, (const __half*)As,        \
-            (const __half*)Bs, (__half*)C, M, N, K);                      \
+template <int M, int W>
+__global__ void __launch_bounds__(64 * W)
+dot4_gemv_lc(const int8_t* __restrict__ A, const uint4* __restrict__ B,
+             const __half* __restrict__ As, const __half* __restrict__ Bs,
+             __half* __restrict__ C, int Mact, int N, int K)
+{
+    const int lane   = threadIdx.x & 63;
+    const int wave   = __builtin_amdgcn_readfirstlane(threadIdx.x >> 6);  // force wave-uniform
+    const int n      = blockIdx.x * 64 + lane;
+    const int nchunk = K / (16 * W);              // 16-element chunks owned by this wave
+    const int kc0    = wave * nchunk;
+    const int Kq     = K >> 2;
+    const int* __restrict__ A32 = reinterpret_cast<const int*>(A);
+    const int nl = (n < N) ? n : 0;               // keep OOB lanes in bounds, discard at store
+
+#ifdef B_LAYOUT_NK
+    const uint4* bp = B + (long)nl * (K >> 4) + kc0;
+    const long bstride = 1;
+#else
+    const uint4* bp = B + (long)kc0 * N + nl;
+    const long bstride = N;
+#endif
+
+    int acc[M];
+#pragma unroll
+    for (int m = 0; m < M; ++m) acc[m] = 0;
+
+    constexpr int U = 4;                          // B loads in flight per lane (4 KB per wave)
+    int c = 0;
+    for (; c + U <= nchunk; c += U) {
+        uint4 b[U];
+#pragma unroll
+        for (int u = 0; u < U; ++u) { b[u] = *bp; bp += bstride; }   // all loads first ...
+#pragma unroll
+        for (int u = 0; u < U; ++u)                                  // ... then all math
+            chunk_step<M>(acc, b[u], A32, Kq, 4 * (kc0 + c + u));
+    }
+    for (; c < nchunk; ++c) {
+        const uint4 b = *bp; bp += bstride;
+        chunk_step<M>(acc, b, A32, Kq, 4 * (kc0 + c));
     }
 
-// M*COLS kept small; grid.x = N/COLS. More blocks (smaller COLS) = better
-// MI50 latency hiding for M=1 (M=1/COLS=8 gave only 512 blocks -> 94us dip).
-LAUNCH_GEMV(1, 2)
-LAUNCH_GEMV(2, 4)
-LAUNCH_GEMV(4, 2)
-LAUNCH_GEMV(8, 1)
+    // cross-wave combine: lane-contiguous layout => no bank conflicts
+    __shared__ int sred[W][M][64];
+#pragma unroll
+    for (int m = 0; m < M; ++m) sred[wave][m][lane] = acc[m];
+    __syncthreads();
 
+    for (int o = threadIdx.x; o < M * 64; o += 64 * W) {
+        const int m = o >> 6, l = o & 63, nn = blockIdx.x * 64 + l;
+        int s = 0;
+#pragma unroll
+        for (int w = 0; w < W; ++w) s += sred[w][m][l];
+        if (nn < N && m < Mact)
+            C[(long)m * N + nn] =
+                __float2half((float)s * __half2float(As[m]) * __half2float(Bs[nn]));
+    }
+}
+
+// grid = ceil(N/64), block = 64*W.  Pick W per shape at load time so that
+// ceil(N/64) * W >= ~1000 waves (N=4096: W=16 -> 1024 waves; N>=8192: W=8 is plenty).
+template <int M, int W>
+static inline void launch_dot4_gemv_lc(const int8_t* A, const uint4* B, const __half* As,
+                                       const __half* Bs, __half* C, int Mact, int N, int K,
+                                       hipStream_t st)
+{
+    hipLaunchKernelGGL((dot4_gemv_lc<M, W>), dim3((N + 63) / 64), dim3(64 * W), 0, st,
+                       A, B, As, Bs, C, Mact, N, K);
+}
+
+// explicit instantiations (so the .s / .co contains them)
+#define INST(M_, W_) \
+    template __global__ void dot4_gemv_lc<M_, W_>(const int8_t*, const uint4*, const __half*, \
+                                                  const __half*, __half*, int, int, int);
+INST(8, 8)
+INST(8, 16)
+INST(1, 8)
+
+// ---------------------------------------------------------------------------
+// gfx906 dot4 GEMV — production dispatch entry (single-layout engine, tiled B)
+// Layout contract: B = [K/16][N][16B] (the same canonical tensor the dot4 GEMM
+// reads). M<=8; W per shape: M<=1 -> <1,8>; M 2..8 -> <8,16> if N<2048 else <8,8>.
+// Kernel provenance: expert lane-per-column design — verified bit-exact vs the
+// old [N,K] GEMV and 1.66-3.85x faster than the deployed exllama gptq_gemm on
+// the real per-TP4 shapes (see wiki: mi50-dot4-tg-m8-dossier results).
+// ---------------------------------------------------------------------------
 extern "C" void dot4_gemv(const void* A, const void* B, const void* As,
                           const void* Bs, void* C, int M, int N, int K,
-                          hipStream_t s) {
-    if (M <= 1) dot4_gemv_m1(A, B, As, Bs, C, M, N, K, s);
-    else if (M <= 2) dot4_gemv_m2(A, B, As, Bs, C, M, N, K, s);
-    else if (M <= 4) dot4_gemv_m4(A, B, As, Bs, C, M, N, K, s);
-    else dot4_gemv_m8(A, B, As, Bs, C, M, N, K, s);
+                          hipStream_t st) {
+    const int8_t* A8 = (const int8_t*)A;
+    const uint4*  B4 = (const uint4*)B;
+    const __half* AsH = (const __half*)As;
+    const __half* BsH = (const __half*)Bs;
+    __half* CH = (__half*)C;
+    if (M <= 1)        launch_dot4_gemv_lc<1, 8 >(A8, B4, AsH, BsH, CH, M, N, K, st);
+    else if (N < 2048) launch_dot4_gemv_lc<8, 16>(A8, B4, AsH, BsH, CH, M, N, K, st);
+    else               launch_dot4_gemv_lc<8, 8 >(A8, B4, AsH, BsH, CH, M, N, K, st);
 }
