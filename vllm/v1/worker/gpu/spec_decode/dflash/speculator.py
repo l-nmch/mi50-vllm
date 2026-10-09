@@ -299,6 +299,18 @@ class DFlashSpeculator(DraftModelSpeculator):
             cudagraph_runtime_mode,
         )
         num_sample = num_reqs * self.num_speculative_steps
+        if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            try:
+                _si = self.sample_indices[:num_sample]
+                logger.warning(
+                    "[DBG_GATHER] sample_indices %s..%s (%s) | last_hidden rows=%s | sample_pos %s..%s | sample_col %s..%s",
+                    int(_si.min()), int(_si.max()), tuple(_si.shape),
+                    last_hidden_states.shape[0],
+                    int(self.sample_pos[:num_sample].min()), int(self.sample_pos[:num_sample].max()),
+                    int(self.sample_col[:num_sample].min()), int(self.sample_col[:num_sample].max()),
+                )
+            except Exception as _e:
+                logger.warning("[DBG_GATHER] dump failed: %s", _e)
         sample_hidden_states = last_hidden_states[self.sample_indices[:num_sample]]
         # sample_pos is the predicted token's position P. Sampling keys a draw
         # by the position before the sampled token, P-1.
