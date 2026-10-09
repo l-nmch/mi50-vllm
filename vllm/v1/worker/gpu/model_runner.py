@@ -1078,8 +1078,17 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     num_rejected=torch.zeros(
                         input_batch.num_reqs, dtype=torch.int32, device=self.device
                     ),
-                    last_sampled=self.req_states.last_sampled_tokens,
-                    next_prefill_tokens=self.req_states.next_prefill_tokens,
+                    # Dummy-run fix (df2-int8 pairing): req-state tensors hold
+                    # no meaningful values for a dummy batch (their rows are
+                    # never populated), and the drafter's precompute consumes
+                    # them as real indices (wild values -> RoPE aperture
+                    # violation). Feed safe zeros, like the two args above.
+                    last_sampled=torch.zeros(
+                        (self.max_num_reqs, 1), dtype=torch.int64, device=self.device
+                    ),
+                    next_prefill_tokens=torch.zeros(
+                        (1, input_batch.num_reqs), dtype=torch.int64, device=self.device
+                    ),
                     temperature=self.sampler.sampling_states.temperature.gpu,
                     seeds=self.sampler.sampling_states.seeds.gpu,
                     dp_sync=dp_sync,
