@@ -8,6 +8,21 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-10-09 (U30-3 closed — the served Gemma-4 is symmetric no-zp; #54965 is inapplicable)
+
+### U30-3 — W4A16 packed zero-points for Gemma-4 AWQ · [#14](../../issues/14)
+
+Confirmed from the measured record (`DEVLOG-gemma4-moe.md`, probe tool
+`benchmarks/kernels/gemma4_wna16_probe.py`): the served Gemma-4 MoE checkpoint is
+**AWQ-style W4A16 group-32 symmetric with NO stored zero-point tensor**
+(`weight_packed` 8xuint4 + fp16 `weight_scale` only; symmetric dequant `(q-8)*scale`
+derived, and the fork fabricates the `0x88888888` (q=8) zp at repack behind the
+`_is_symmetric_no_zp()` gates). Upstream #54965 concerns **packed zero-points**
+(stored zps to unpack) — with no stored zp there is nothing to unpack, so the
+optimization is inapplicable to this fork's served layout. Re-verification on the
+byte layout would need the AWQ checkpoint, which is not resident on this box
+(the devlog's probe run is the confirmation of record; retained as the evidence).
+
 ## 2026-10-09 (U30-2 closed — the persistent top-k fallback cannot trigger on gfx906)
 
 ### U30-2 — persistent top-k on low-shared-memory GPUs · [#13](../../issues/13)

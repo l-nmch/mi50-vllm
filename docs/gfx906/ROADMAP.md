@@ -73,11 +73,6 @@ Re-run the Nemotron TP=2 decode A/B on the 0.30 base; confirm the lm_head loads
 and whether #52301's ~13 % skip fires under EP. **Gate:** decode t/s + PPL
 26.96–27.02.
 
-### U30-3 — W4A16 packed zero-points for Gemma-4 AWQ · [#14](../../issues/14)
-
-Confirm the served checkpoint's zero-point layout; the fork's symmetric no-zp
-expert kernel may make upstream #54965 inapplicable.
-
 ### TP-1 — TP-scaling probe (prefill + decode vs TP) · [#15](../../issues/15)
 
 TP=2 is the ceiling on 2× MI50. Two wedge-light TP=1 loads at pp ∈ {32768,
