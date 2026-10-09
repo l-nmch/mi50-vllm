@@ -2019,6 +2019,23 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             )
         elif not (dummy_run and skip_attn_for_dummy_run):
             assert slot_mappings is not None
+            if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                _sm = slot_mappings_by_layer
+                _n_wild = 0
+                _gmin = None
+                _gmax = None
+                _seen = 0
+                for _ln, _t in _sm.items():
+                    _mn = int(_t.min()) if _t.numel() else -1
+                    _mx = int(_t.max()) if _t.numel() else -1
+                    _gmin = _mn if _gmin is None else min(_gmin, _mn)
+                    _gmax = _mx if _gmax is None else max(_gmax, _mx)
+                    if _mn < 0 or _mx > 10000000:
+                        _n_wild += 1
+                    if _seen < 6 or _mn < 0 or _mx > 10000000:
+                        logger.warning('[DBG_SLOT] %s min=%d max=%d numel=%d', _ln, _mn, _mx, _t.numel())
+                    _seen += 1
+                logger.warning('[DBG_SLOT] total_layers=%d global_min=%s global_max=%s wild=%d', _seen, _gmin, _gmax, _n_wild)
             slot_mappings_by_layer = build_slot_mappings_by_layer(
                 slot_mappings, self.kv_cache_config
             )
@@ -2168,6 +2185,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     )
                 else:
                     # Eager (NONE): call the raw model directly.
+                    if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+                        logger.warning('[DBG_RUN] model call (eager) entered tokens=%d', input_batch.num_tokens_after_padding)
                     model_output = self.model(**model_inputs)
 
         self.kv_connector.finish_forward()
