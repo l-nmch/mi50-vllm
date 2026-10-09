@@ -677,8 +677,10 @@ class Worker(WorkerBase):
         # free memory and OOMs inside allocate_kv_cache. Anchor the non-KV
         # footprint on the REAL device state read here (post-capture; torch
         # mem_get_info is reliable on ROCm per #44825), keeping the profiling
-        # number as a floor and reserving a margin for first-request runtime
-        # peaks (spec sampler JIT buffers etc., ~2 GiB observed on gfx906).
+        # number as a floor and reserving a safety margin for first-request
+        # runtime peaks (spec sampler JIT ~2 GiB observed on gfx906) plus the
+        # ~1-1.5 GiB container/ROCm baseline the snapshot cannot see; 4 GiB
+        # total reproduces the proven pin-8 budget automatically.
         non_kv_accounted = (
             profile_result.non_kv_cache_memory + cudagraph_memory_estimate_applied
         )
@@ -688,7 +690,7 @@ class Worker(WorkerBase):
                 free_now = torch.cuda.mem_get_info()[0]
                 real_consumed = max(self.init_snapshot.free_memory - free_now, 0)
                 safety = int(
-                    os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", 2 * 1024**3)
+                    os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", 4 * 1024**3)
                 )
                 non_kv_effective = max(non_kv_accounted, real_consumed + safety)
                 logger.info_once(
