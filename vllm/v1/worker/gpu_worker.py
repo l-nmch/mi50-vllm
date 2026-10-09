@@ -631,10 +631,20 @@ class Worker(WorkerBase):
         # torch.accelerator.get_memory_info (reliable on ROCm, as used by
         # the AMD-CI mem tests), and graph_pool_handle resolves to the same
         # torch.cuda handle the live capture path already uses on ROCm.
+        # gfx906 fork fix #16.2: skip the throwaway profiling pass entirely when
+        # the estimate is disabled. The pass captures sample graphs and drops
+        # them, but the graph pools / allocator residue it leaves behind
+        # fragment the address space and eat several GB, so late boot stages
+        # and the first request's contiguous buffers (the FA's gather
+        # buffers, ~1-2 GiB) fail to allocate even when the KV sizing itself
+        # is correct. With the estimate env off, the pass has no purpose.
         cudagraph_memory_estimate = 0
         if (
-            current_platform.is_cuda_alike() or current_platform.is_xpu()
-        ) and self.vllm_config.compilation_config.cudagraph_mode != CUDAGraphMode.NONE:
+            envs.VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS
+            and (current_platform.is_cuda_alike() or current_platform.is_xpu())
+            and self.vllm_config.compilation_config.cudagraph_mode
+            != CUDAGraphMode.NONE
+        ):
             cudagraph_memory_estimate = self.model_runner.profile_cudagraph_memory()
 
         # Respect the opt-in flag as originally designed.
