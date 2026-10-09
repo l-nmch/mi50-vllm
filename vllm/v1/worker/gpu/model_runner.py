@@ -2101,10 +2101,25 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             # values above.
             **self.model_state.prepare_inputs(input_batch, self.req_states),
         }
+        # CANDIDATE FIX (df2-int8 pairing): dummy/profile runs must not feed the
+        # M-RoPE positions buffer to the model with un-prepped contents. The
+        # model-state's `prepare_inputs` fills `rope_state.positions` from
+        # req-state tensors that carry no meaningful values for a dummy batch
+        # (UVA-backed prefill_lens/delta are stale), so the fill kernel writes
+        # garbage (~4e8) and the RoPE index op faults. Zero the slice for
+        # dummy runs; the rope at position 0 is valid and the batch is shaped
+        # for profiling only.
+        if dummy_run and model_inputs.get("positions") is not None:
+            model_inputs["positions"].zero_()
         if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
             try:
                 _p1 = input_batch.positions
-                logger.warning("[DBG_POS] ib.positions min=%s max=%s shape=%s", int(_p1.min()), int(_p1.max()), tuple(_p1.shape))
+                _p2 = model_inputs.get("positions")
+                logger.warning("[DBG_POS] ib.positions min=%s max=%s shape=%s | mi.positions min=%s max=%s shape=%s",
+                               int(_p1.min()), int(_p1.max()), tuple(_p1.shape),
+                               int(_p2.min()) if _p2 is not None and _p2.numel() else None,
+                               int(_p2.max()) if _p2 is not None and _p2.numel() else None,
+                               tuple(_p2.shape) if _p2 is not None else None)
             except Exception as _e:
                 logger.warning("[DBG_POS] ib dump failed: %s", _e)
         if not self.is_first_pp_rank:
