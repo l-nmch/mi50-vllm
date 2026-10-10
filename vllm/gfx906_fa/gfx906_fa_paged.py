@@ -432,8 +432,16 @@ def forward_paged(
     # (MUSE-2 measured 2.95 through the ROCM_ATTN fallback, which does implement
     # the symmetric window); if acceptance drops, Stage 2 adds the symmetric
     # window to the kernel.
-    if non_causal:
-        window = 0
+    #
+    # (gfx906-dlwin, 2026-10-10) The guard fired: fresh long-context acceptance
+    # collapsed to ~12% while cache hits held ~30% -- the drafter was attending
+    # up to seq REAL keys beyond its trained 2048 window on fresh prefills
+    # (evicted block-table entries read as null on hits, which is why hits
+    # looked benign). Stage 1.5: non-causal drafter batches now KEEP their
+    # window. Every inference-time draft query sits at the sequence tail, where
+    # keys beyond q+w do not exist, so the causal clip [q-w+1, q] equals the
+    # symmetric (w, w) view over the keys that exist. The full symmetric mask
+    # remains Stage 2 if acceptance still trails the ROCM_ATTN reference.
 
     # -------- Sq / Sk padding --------
     # Sq_pad должен быть кратен ncols1 — размеру tile колонки в kernel.
@@ -525,7 +533,10 @@ def forward_paged(
         # decode batches too (the causal check is a no-op there; the
         # per-row window cutoff is not). Suppressed for non-causal batches:
         # without the offset the kernel applies no causal clip at all.
-        need_causal = (not non_causal) and (max_seqlen_q > 1 or window > 0)
+        # (gfx906-dlwin) windowed non-causal drafter batches need the offset
+        # too: it drives both the kernel's window past-mask and, with window>0,
+        # the per-row causal clip -> [q-w+1, q] for tail queries.
+        need_causal = window > 0 or (max_seqlen_q > 1 and not non_causal)
         q_abs_offset_tensor = None
         if need_causal:
             sl_i64 = sl_i32.to(torch.int64)
@@ -909,7 +920,8 @@ def forward_paged(
     # `or window > 0` below.
     kv_max_tensor = seq_lens.to(torch.int32).contiguous()
 
-    need_causal = (not non_causal) and (max_seqlen_q > 1 or window > 0)
+    # (gfx906-dlwin) see the direct-paged gate above.
+    need_causal = window > 0 or (max_seqlen_q > 1 and not non_causal)
     q_abs_offset_tensor = None
     if need_causal:
         sl_i64 = seq_lens.to(torch.int64) if seq_lens.dtype != torch.int64 else seq_lens
