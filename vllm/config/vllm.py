@@ -720,29 +720,13 @@ class VllmConfig:
         if use_v2_model_runner is not None:
             return use_v2_model_runner
 
-        from vllm.platforms import current_platform
-
-        model_config = self.model_config
-        if model_config is not None and current_platform.is_rocm():
-            architectures = getattr(model_config, "architectures", ())
-            if any(arch in ROCM_DEFAULT_MRV1_ARCHITECTURES for arch in architectures):
-                # This default is a speed preference, not a claim that V1 can
-                # serve the config, so it yields where V1 cannot. It yields by
-                # falling through to the checks below, not by selecting V2.
-                v1_unsupported = self._get_v1_model_runner_unsupported_features()
-                if not v1_unsupported:
-                    logger.warning_once(
-                        "Defaulting to V1 model runner on ROCm for model "
-                        "architectures: %s",
-                        ", ".join(architectures),
-                    )
-                    return False
-                logger.warning_once(
-                    "Skipping the ROCm V1 model runner default for %s: V1 does "
-                    "not support %s.",
-                    ", ".join(architectures),
-                    ", ".join(v1_unsupported),
-                )
+        # gfx906 fork (Brad directive, 2026-10-10): **V2 Model Runner is the
+        # DEFAULT.** The historical ROCm V1-speed-preference default (for
+        # ROCM_DEFAULT_MRV1_ARCHITECTURES) is REMOVED: when neither the env
+        # override nor a feature forces otherwise, resolution falls through to
+        # the V2 capability checks at the end of this property (V1 is chosen
+        # only when V2 genuinely cannot serve the config). Opt into V1
+        # explicitly with VLLM_USE_V2_MODEL_RUNNER=0 (env override above).
 
         # gfx906 fork (0.29.0 merge): the fork's feature-driven V2 cases
         # (dspark, mixed DFlash drafts, candidate-head drafts, diffusion) are
