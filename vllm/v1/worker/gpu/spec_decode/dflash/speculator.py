@@ -222,6 +222,18 @@ class DFlashSpeculator(DraftModelSpeculator):
         ]
         assert self.draft_kv_cache_group_ids, "No draft attention groups found."
         self.draft_kv_cache_group_id = self.draft_kv_cache_group_ids[0]
+        # T19 diagnostic: groups where draft AND target attention share a
+        # BlockTables row (the draft's group appears in the target's attn_groups
+        # because the configs merge) -- ported from int8-vllm.
+        self._shared_group_ids: list[int] = []
+        for grp_list in (getattr(self, "target_attn_groups", None) or []):
+            for grp in (grp_list or []):
+                if grp.kv_cache_group_id in self.draft_kv_cache_group_ids:
+                    self._shared_group_ids.append(grp.kv_cache_group_id)
+        logger.warning(
+            "T19 SLOTDEBUG draft_groups=%s shared_with_target=%s",
+            self.draft_kv_cache_group_ids, sorted(set(self._shared_group_ids)),
+        )
 
         # Per-group context slot buffers for the precompute (one row per group).
         self._context_slot_mappings = torch.zeros(
@@ -371,6 +383,8 @@ class DFlashSpeculator(DraftModelSpeculator):
     def _precompute_context_kv(
         self, start: int, end: int, dummy_run: bool = False
     ) -> None:
+        if os.environ.get("VLLM_STEP_STATE_DUMP"):
+            logger.warning("T19 PRECOMP start=%d end=%d dummy=%s", start, end, dummy_run)
         if dummy_run:
             context_slots: torch.Tensor | list[torch.Tensor | None] | None = None
         elif self._layer_group_idx is not None:
@@ -556,6 +570,27 @@ class DFlashSpeculator(DraftModelSpeculator):
                 getattr(self, "_draft_window_tokens", 0),
                 self.sample_from_anchor,
             )
+
+        if os.environ.get("VLLM_STEP_STATE_DUMP") and not dummy_run:
+            # T19: per-step state dump -- block-table row the draft reads,
+            # context slots it writes, query slots, seq_lens. Throttled:
+            # first 40 steps + every 8th after. Ported from int8-vllm.
+            _sd_n = getattr(self, "_sd_n", 0) + 1
+            self._sd_n = _sd_n
+            if _sd_n <= 40 or _sd_n % 8 == 0:
+                try:
+                    gid = self.draft_kv_cache_group_ids[0]
+                    sl = self.input_buffers.seq_lens[:num_reqs].tolist()
+                    bt = self.block_tables.input_block_tables[gid][:num_reqs, :16].tolist()
+                    ctx = self._context_slot_mappings[0][:num_target_tokens][:20].tolist()
+                    cpos = self.context_positions[:num_target_tokens][:20].tolist()
+                    qs = self.block_tables.slot_mappings[gid][:num_query_tokens][:12].tolist()
+                    logger.warning(
+                        "T19 STEPDUMP n=%d reqs=%d seq_lens=%s bt0=%s | ctx_pos=%s | ctx_slots=%s | q_slots=%s",
+                        _sd_n, num_reqs, sl, bt[0] if bt else [], cpos, ctx, qs,
+                    )
+                except Exception as e:
+                    logger.warning("T19 STEPDUMP failed: %s", e)
 
         batch_sync, num_batch_tokens = (
             self._build_uniform_batch_dp_sync(dp_sync, num_reqs, self.num_query_per_req)
