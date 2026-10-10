@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import os
 from typing import Any
 
+import numpy as np
 import torch
 
 from vllm.config import VllmConfig
@@ -212,6 +214,14 @@ class DFlash2Speculator(DFlashSpeculator):
         self.candidate_sampler = CandidateSampler(
             self.max_num_reqs, self.num_speculative_steps, self.top_k, device
         )
+        # --- lookup-assisted drafting (port of curvedinf/int8-vllm DFlash2
+        # GOALOPT iter 10; mode 1 = greedy-only). Env: VLLM_DF2_LOOKUP=1,
+        # VLLM_DF2_LOOKUP_MIN_N (12), VLLM_DF2_LOOKUP_MAX_N (32).
+        self._lookup_enabled = os.environ.get("VLLM_DF2_LOOKUP", "0") == "1"
+        self._lookup_min_n = int(os.environ.get("VLLM_DF2_LOOKUP_MIN_N", "12"))
+        self._lookup_max_n = int(os.environ.get("VLLM_DF2_LOOKUP_MAX_N", "32"))
+        self._lookup_hits = 0
+        self._lookup_rounds = 0
 
     def draft_logits_spec(self, vllm_config: VllmConfig) -> tuple[torch.dtype, float]:
         # fp32 so the walk and the rejection that checks it read the same
@@ -279,3 +289,87 @@ class DFlash2Speculator(DFlashSpeculator):
         return self.model.model.candidate_selector(
             candidate_ids, unary_logits, hidden_states, anchor_token_ids
         )
+
+    def _lookup_override(self, ib, num_reqs: int) -> None:  # noqa: ANN001
+        """Lookup-assisted drafting (int8-vllm GOALOPT port; mode 1 = greedy-only).
+
+        For greedy rows with enough committed history, replace the neural draft
+        with the longest-ngram lookup proposal from the request's own tokens.
+        Greedy verify (argmax-chain) is proposal-source agnostic, so this is
+        exact for greedy rows; sampled rows are skipped (mode 2 / one-hot-q
+        rejection flags are NOT ported — `VLLM_DF2_LOOKUP=2` would need the
+        rejection-sampler flag machinery from the MI100 fork).
+
+        Data sources (this fork's V2 runner differs from the MI100 fork):
+          - history: input_batch.token_history (req_states.all_token_ids, UVA
+            StagedWriteTensor, attached by the runner before each propose);
+          - committed length: input_batch.num_computed_tokens_np[row];
+          - temperature: self.temperature via sample_idx_mapping (batched
+            .cpu() read; only reached when lookup is enabled).
+        Worst-case failure mode is a miss or a stale-suffix proposal — both are
+        simply rejected by verify; correctness is never at risk.
+        """
+        if not self._lookup_enabled:
+            return
+        if torch.cuda.is_current_stream_capturing():
+            return
+        hist = getattr(ib, "token_history", None)
+        if hist is None:
+            return
+        hist_np = getattr(hist, "np", None)
+        if hist_np is None:
+            c = getattr(hist, "cpu", None)
+            hist_np = c.numpy() if c is not None else None
+        if hist_np is None:
+            if self._lookup_rounds == 0:
+                import warnings
+
+                warnings.warn("df2-lookup: token_history has no host view; disabled")
+            return
+
+        from vllm.v1.spec_decode.ngram_proposer import (
+            _find_longest_matched_ngram_and_propose_tokens,
+        )
+
+        k = self.num_speculative_steps
+        try:
+            mapping = self.sample_idx_mapping[:num_reqs].cpu().tolist()
+            temps = self.temperature.cpu()
+        except Exception:
+            return
+        nts = ib.num_computed_tokens_np
+        self._lookup_rounds += 1
+        for row in range(num_reqs):
+            req_state = int(mapping[row])
+            if req_state < 0:
+                continue  # padded row
+            if float(temps[req_state]) != 0.0:
+                continue  # mode 1: greedy rows only
+            n = int(nts[row])
+            if n < self._lookup_max_n + k:
+                continue
+            ctx = hist_np[req_state, :n].astype(np.int64, copy=False)
+            try:
+                out = _find_longest_matched_ngram_and_propose_tokens(
+                    origin_tokens=ctx,
+                    min_ngram=self._lookup_min_n,
+                    max_ngram=self._lookup_max_n,
+                    max_model_len=self.max_model_len,
+                    k=k,
+                )
+            except Exception:
+                continue
+            if out is None or len(out) == 0:
+                continue
+            proposal = list(out[:k])
+            if len(proposal) < k:
+                # Pad with the final proposed token; any padding that is not
+                # what the target wants is rejected by the argmax chain —
+                # never OOB ids.
+                proposal = proposal + [proposal[-1]] * (k - len(proposal))
+            self.draft_tokens[row] = torch.tensor(
+                proposal,
+                dtype=self.draft_tokens.dtype,
+                device=self.draft_tokens.device,
+            )
+            self._lookup_hits += 1

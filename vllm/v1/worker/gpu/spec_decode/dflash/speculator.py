@@ -663,6 +663,12 @@ class DFlashSpeculator(DraftModelSpeculator):
                 cudagraph_runtime_mode=batch_desc.cg_mode,
             )
 
+        # df2-lookup (VLLM_DF2_LOOKUP): optional ngram-lookup override of the
+        # neural draft for greedy rows. Only subclasses that implement
+        # _lookup_override participate.
+        if hasattr(self, "_lookup_override"):
+            self._lookup_override(input_batch, num_reqs)
+
         return self.draft_tokens[:num_reqs]
 
 

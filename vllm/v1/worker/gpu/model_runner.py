@@ -1066,6 +1066,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             if os.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
                 logger.warning("[DBG_RUN] speculator.propose start")
             with use_workspace_lane(self._draft_workspace_lane):
+                # df2-lookup: attach request token histories (UVA) for
+                # lookup-assisted drafting (VLLM_DF2_LOOKUP).
+                input_batch.token_history = self.req_states.all_token_ids
                 self.speculator.propose(
                     input_batch=input_batch,
                     attn_metadata=attn_metadata,
@@ -2428,6 +2431,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     self.sampler.watermarking.gpu[input_batch.idx_mapping],
                 )
             with use_workspace_lane(self._draft_workspace_lane):
+                # df2-lookup: attach request token histories (UVA) for
+                # lookup-assisted drafting (VLLM_DF2_LOOKUP).
+                input_batch.token_history = self.req_states.all_token_ids
                 draft_tokens = self.speculator.propose(
                     input_batch,
                     attn_metadata,
