@@ -730,16 +730,16 @@ class VllmConfig:
 
         # gfx906 fork (0.29.0 merge): the fork's feature-driven V2 cases
         # (dspark, mixed DFlash drafts, candidate-head drafts, diffusion) are
-        # expressed through `_get_v1_model_runner_unsupported_features()` — the
-        # ROCm V1-default above YIELDS for them and the checks below decide:
-        # V2 when V2 can serve the config, otherwise V1 + a loud validation
-        # error. The fork's early `return True` block was superseded by that
-        # flow (0.31 merge review): it skipped the
-        # `_get_v2_model_runner_unsupported_features()` check, silently
-        # overriding it, and its dflash2 clause referenced a hook upstream had
-        # renamed (dead getattr). Until DFL2-2 brings V2 up on gfx906, the
-        # rest of the fork's models run V1 via `VLLM_USE_V2_MODEL_RUNNER=0`
-        # (the env override sits above this function and wins).
+        # expressed through `_get_v1_model_runner_unsupported_features()` —
+        # nothing intercepts them now (the ROCm V1-speed-preference default was
+        # removed 2026-10-10); the checks below decide: V2 when V2 can serve
+        # the config, otherwise V1 + a loud validation error. The fork's early
+        # `return True` block was superseded by that flow (0.31 merge review):
+        # it skipped the `_get_v2_model_runner_unsupported_features()` check,
+        # silently overriding it, and its dflash2 clause referenced a hook
+        # upstream had renamed (dead getattr). Since DFL2-2 (V2 up on gfx906),
+        # the fork's models default to V2; opt into V1 explicitly via
+        # `VLLM_USE_V2_MODEL_RUNNER=0` (env override above wins).
 
         if not HAS_TRITON:
             logger.warning_once(
