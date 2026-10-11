@@ -425,6 +425,43 @@ def rescale_residual_stream(model, divisor: float) -> None:
         layer.residual_scale = 1.0 / divisor
 
 
+
+
+def vm_config_dtype_is_fp16(model) -> bool:
+    """Draft compute dtype is float16 -- probe a dense param that is always cast
+    at load (a norm weight); quant buffers (int32) and scales are not markers."""
+    try:
+        return model.layers[0].input_layernorm.weight.dtype == torch.float16
+    except Exception:
+        return False
+
+
+
+def rescale_residual_stream_quantized(model, divisor: float) -> None:
+    """Same rescale as `rescale_residual_stream`, for GPTQ (`scales`-driven) drafts.
+
+    A quantized linear's effective weight is `(q - zp) * scales`; multiplying the
+    `scales` buffer (fp16) by a power of two is exact, so the identical residual
+    shrink is applied without touching the int8 payload. Must run during
+    load_weights (before any post-load packing of the dot4 layout).
+
+    o_proj scales: [in//g, out] -> whole tensor * 1/divisor.
+    gate_up scales: [in//g, 2*out] -> the UP half (columns out:) * 1/up_divisor.
+    down_proj scales: [in//g, out] -> * up_divisor/divisor.
+    """
+    up_divisor = min(divisor, 8.0)
+    for layer in model.layers:
+        o_proj = layer.self_attn.o_proj
+        o_proj.scales.mul_(1.0 / divisor)
+        if getattr(o_proj, "bias", None) is not None:
+            o_proj.bias.mul_(1.0 / divisor)
+        gate_up = layer.mlp.gate_up_proj
+        gu_scales = gate_up.scales
+        gu_scales[:, gu_scales.shape[1] // 2 :].mul_(1.0 / up_divisor)
+        layer.mlp.down_proj.scales.mul_(up_divisor / divisor)
+        layer.residual_scale = 1.0 / divisor
+
+
 class DFlash2Qwen3Model(DFlashQwen3Model):
     decoder_layer_cls = DFlash2Qwen3DecoderLayer
 
@@ -483,10 +520,32 @@ class DFlash2Qwen3ForCausalLM(DFlashQwen3ForCausalLM):
         # Quantized drafts (GPTQ/compreesed) have no dense `.weight` — the
         # rescale applies to fp16 dense drafts only; skip when absent.
         _w = getattr(o_proj, "weight", None)
+        _has_scales = getattr(o_proj, "scales", None) is not None
+        _norm_dtype = "?"
+        try:
+            _norm_dtype = str(self.model.layers[0].input_layernorm.weight.dtype)
+        except Exception as e:  # noqa: BLE001
+            _norm_dtype = f"probe-failed({e})"
+        logger.info(
+            "[draft-load] dtype probes: o_proj.weight=%s has_scales=%s norm_dtype=%s divisor=%g",
+            None if _w is None else str(_w.dtype),
+            _has_scales,
+            _norm_dtype,
+            divisor,
+        )
         if _w is not None and _w.dtype == torch.float16 and divisor != 1.0:
             rescale_residual_stream(self.model, divisor)
             logger.info(
                 "DFlash2 draft in float16: residual stream scaled by 1/%g", divisor
+            )
+        elif _has_scales and divisor != 1.0:
+            # Quantized (GPTQ) draft: dequant = (q - zp) * scales; scale the
+            # fp16 `scales` buffers by powers of two (bit-exact). Math-preserving,
+            # so fire regardless of the resolved compute dtype (fp16 or fp32).
+            rescale_residual_stream_quantized(self.model, divisor)
+            logger.info(
+                "DFlash2 quantized draft: residual stream scaled by 1/%g (scales-path)",
+                divisor,
             )
         return loaded
 
