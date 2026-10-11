@@ -5,12 +5,24 @@
 # Adapted from https://github.com/Dao-AILab/causal-conv1d/blob/main/causal_conv1d/causal_conv1d_interface.py
 
 
+import os
+
 import numpy as np
 import torch
 
 from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 from vllm.v1.attention.backends.utils import NULL_BLOCK_ID, PAD_SLOT_ID
+
+# gfx906 launch-safety sync (ported from ttdxq/gfx906-vllm PR#13,
+# 2026-10-10): draining the stream after the Triton causal-conv1d launch
+# bounds the deep in-flight launch window (PDL) that can wedge the gfx906
+# compute ring mid-prefill on long chunked prefills (100% spin; only
+# process kill recovers). Provably removes the hang (their 64K repro);
+# cost within noise (~1.5% prefill). Set VLLM_GFX906_TRITON_CAUSAL_CONV1D_SYNC=0 to disable.
+ENABLE_GFX906_TRITON_CAUSAL_CONV1D_SYNC = os.environ.get(
+    "VLLM_GFX906_TRITON_CAUSAL_CONV1D_SYNC", "1"
+).lower() in {"1", "true", "yes", "on"}
 
 
 @triton.jit(do_not_specialize_on_alignment=["num_cache_lines"])
@@ -756,6 +768,13 @@ def causal_conv1d_fn(
         num_stages=2,
         launch_pdl=current_platform.is_arch_support_pdl(),
     )
+    if (
+        ENABLE_GFX906_TRITON_CAUSAL_CONV1D_SYNC
+        and current_platform.is_rocm()
+        and not torch.cuda.is_current_stream_capturing()
+    ):
+        # gfx906 launch-safety sync (see module top).
+        torch.cuda.current_stream().synchronize()
     return out.to(original_x_dtype)
 
 
