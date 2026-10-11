@@ -60,6 +60,41 @@ _SLIDING_ATTENTION = "sliding_attention"
 _DRAFT_LAYER_PATTERN = re.compile(r"(?<![A-Za-z0-9_.])layers\.(\d+)")
 
 
+def _shift_draft_quant_modules(
+    quant_config: QuantizationConfig | None, start_layer_id: int
+) -> None:
+    """The GPTQ checkpoint names draft layers draft-relative (layers.0..N),
+    but the draft model is constructed with absolute prefixes
+    (layers.{start_layer_id}..) so target and draft layers never collide.
+    Rewrite AutoGPTQConfig.modules_in_block_to_quantize in place so the
+    layer-skip logic matches the constructed prefixes. Also attach the fused
+    linear mapping, which is normally only wired up by the target loader.
+    (Port of curvedinf/int8-vllm, 2026-10-11 — enables GPTQ-format int8 drafts.)
+    """
+    if quant_config is None:
+        return
+    packed_mapping = getattr(quant_config, "packed_modules_mapping", None)
+    if not packed_mapping:
+        from vllm.model_executor.layers.quantization.auto_gptq import AutoGPTQConfig
+
+        if isinstance(quant_config, AutoGPTQConfig):
+            quant_config.packed_modules_mapping = {
+                "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+                "gate_up_proj": ["gate_proj", "up_proj"],
+            }
+    modules = getattr(quant_config, "modules_in_block_to_quantize", None)
+    if not modules:
+        return
+
+    def shift(name: str) -> str:
+        def bump(m: re.Match) -> str:
+            return f"{m.group(1)}{int(m.group(2)) + start_layer_id}"
+
+        return re.sub(r"^(.*layers\.)(\d+)(?=\.)", bump, name)
+
+    quant_config.modules_in_block_to_quantize = [shift(m) for m in modules]
+
+
 def _add_global_draft_layer_exclusions(
     quant_config: QuantizationConfig | None,
     start_layer_id: int,
@@ -296,7 +331,7 @@ class DFlashQwen3Attention(nn.Module):
         ).view(k_shape)
 
         import os as _o2
-        if _o2.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+        if _o2.environ.get("VLLM_DF2_DEBUG_IDX") == "1" and not torch.cuda.is_current_stream_capturing():
             try:
                 logger.warning(
                     "[DBG_DROPE] positions %s..%s %s | q %s %s %s..%s | k %s %s",
@@ -320,7 +355,7 @@ class DFlashQwen3Attention(nn.Module):
         # Quantized drafts (W8 pack-quantized o_proj) have no dense `.weight`;
         # fall back to the drafter compute dtype (fp32 on gfx906).
         _op_w = getattr(self.o_proj, "weight", None)
-        _op_dtype = _op_w.dtype if _op_w is not None else torch.float32
+        _op_dtype = _op_w.dtype if _op_w is not None else _draft_compute_dtype()
         attn_output = attn_output.to(_op_dtype)
         output, _ = self.o_proj(attn_output)
         if output.dtype != _op_dtype:
@@ -430,6 +465,36 @@ class DFlashQwen3DecoderLayer(nn.Module):
         return hidden_states, residual
 
 
+_DRAFT_COMPUTE_DTYPE: torch.dtype | None = None
+
+
+def set_draft_compute_dtype(dtype: torch.dtype | None) -> None:
+    """Inject the DFlash draft's compute dtype (called from the draft model's
+    __init__, where vllm_config is available; the contextvar is not accessible
+    from inside compiled worker forwards)."""
+    global _DRAFT_COMPUTE_DTYPE
+    _DRAFT_COMPUTE_DTYPE = dtype
+
+
+def _draft_compute_dtype() -> torch.dtype:
+    """Compute dtype for quantized-draft boundary casts whose layer has no
+    dense ``.weight`` (GPTQ/compressed both). Resolved at model construction
+    (see set_draft_compute_dtype); the old hardcoded ``torch.float32`` was
+    correct only for the fp32-draft era and poisons fp16-compute drafts
+    (int8 PTQR pairing, 2026-10-11)."""
+    if _DRAFT_COMPUTE_DTYPE is not None:
+        return _DRAFT_COMPUTE_DTYPE
+    try:
+        from vllm.config import get_current_vllm_config
+
+        _spec = get_current_vllm_config().speculative_config
+        if _spec is not None and _spec.draft_model_config is not None:
+            return _spec.draft_model_config.dtype or torch.float32
+    except Exception:  # noqa: BLE001
+        pass
+    return torch.float32
+
+
 def _dense_kv_rows(attn: nn.Module) -> torch.Tensor:
     """Rows ``[q_size:]`` of the qkv projection as a dense matrix.
 
@@ -441,7 +506,34 @@ def _dense_kv_rows(attn: nn.Module) -> torch.Tensor:
     w = getattr(qkv, "weight", None)
     if w is not None and w.dim() == 2:
         return w[attn.q_size :]
-    packed = qkv.weight_packed
+    packed = getattr(qkv, "weight_packed", None)
+    if packed is None:
+        # GPTQ-format draft (AutoGPTQ, int8 g128, optional g_idx): qweight
+        # [in//4, out] packs 4 int8 per int32 along the in-dim; qzeros
+        # [in//g, out//4] likewise along out; scales [in//g, out].
+        qw = getattr(qkv, "qweight", None)
+        if qw is None:
+            raise AttributeError(
+                "qkv_proj has no dense weight, weight_packed, or qweight"
+            )
+        scales = qkv.scales
+        qz = getattr(qkv, "qzeros", None)
+        shifts = torch.tensor([0, 8, 16, 24], device=qw.device, dtype=torch.int32)
+        # lane dim MUST be the middle dim: [R, 1, out] >> [1, 4, 1] -> [R, 4, out]
+        # (unsqueeze(-1) puts the lane dim last and scrambles channels across columns)
+        q = ((qw[:, None, :] >> shifts[None, :, None]) & 0xFF).reshape(-1, qw.shape[1])
+        in_f = int(q.shape[0])
+        group = in_f // int(scales.shape[0]) if scales.shape[0] else in_f
+        if qz is not None:
+            z = ((qz[:, None, :] >> shifts[None, :, None]) & 0xFF).reshape(qz.shape[0], -1)
+            # GPTQ stores (zp - 1) in the byte for symmetric int8 (observed 127
+            # everywhere => effective zp 128); add the +1 back before dequant.
+            z = (z + 1).to(torch.float32).repeat_interleave(group, dim=0)
+        else:
+            z = 0.0
+        sc = scales.to(torch.float32).repeat_interleave(group, dim=0)
+        dense = (q.to(torch.float32) - z) * sc
+        return dense.t().to(scales.dtype)[attn.q_size :]
     scale = qkv.weight_scale
     # weight_shape keeps only the last shard of a fused qkv; use the tensors.
     out_f, in_f = int(packed.shape[0]), int(qkv.input_size)
@@ -491,9 +583,11 @@ class DFlashQwen3Model(nn.Module):
         super().__init__()
         speculative_config = vllm_config.speculative_config
         assert speculative_config is not None
+        set_draft_compute_dtype(speculative_config.draft_model_config.dtype)
         self.config = speculative_config.draft_model_config.hf_config
         self.vocab_size = self.config.vocab_size
         self.quant_config = get_draft_quant_config(vllm_config)
+        _shift_draft_quant_modules(self.quant_config, start_layer_id)
         _add_global_draft_layer_exclusions(
             self.quant_config, start_layer_id, self.config.num_hidden_layers
         )
@@ -767,7 +861,7 @@ class DFlashQwen3Model(nn.Module):
         if cos_sin_cache.dtype != all_k_flat.dtype:
             cos_sin_cache = cos_sin_cache.to(dtype=all_k_flat.dtype)
         import os as _o
-        if _o.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+        if _o.environ.get("VLLM_DF2_DEBUG_IDX") == "1" and not torch.cuda.is_current_stream_capturing():
             _c = cos_sin_cache
             logger.warning(
                 "[DBG_ROPE] pos %s..%s (%s) | k_flat %s %s %s..%s | cache %s %s %s..%s | head=%s neox=%s raw_cache_shape=%s",
@@ -835,10 +929,10 @@ class DFlashQwen3Model(nn.Module):
                 residual=residual,
             )
         import os as _o5
-        if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+        if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1" and not torch.cuda.is_current_stream_capturing():
             logger.warning("[DBG_FN] pre-final-norm h %.4f..%.4f res %s", float(hidden_states.min()), float(hidden_states.max()), None if residual is None else tuple(residual.shape))
         hidden_states, _ = self.norm(hidden_states, residual)
-        if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+        if _o5.environ.get("VLLM_DF2_DEBUG_IDX") == "1" and not torch.cuda.is_current_stream_capturing():
             logger.warning("[DBG_FN] post-final-norm h %.4f..%.4f", float(hidden_states.min()), float(hidden_states.max()))
             torch.cuda.synchronize()
             logger.warning("[DBG_FN] post-final-norm DEVICE SYNC OK")
@@ -960,7 +1054,7 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
     ) -> None:
         """Precompute projected + RoPE'd K/V and write to cache."""
         import os as _o
-        if _o.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+        if _o.environ.get("VLLM_DF2_DEBUG_IDX") == "1" and not torch.cuda.is_current_stream_capturing():
             logger.warning(
                 "[DBG_PRE] states min=%s max=%s shape=%s | positions min=%s max=%s shape=%s",
                 float(context_states.min()), float(context_states.max()), tuple(context_states.shape),
@@ -993,7 +1087,7 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
         # attribute; fall back to the drafter's compute dtype (fp32 on gfx906,
         # VLLM_DFLASH_DRAFT_DTYPE).
         _fc_w = getattr(self.model.fc, "weight", None)
-        _fc_dtype = _fc_w.dtype if _fc_w is not None else torch.float32
+        _fc_dtype = _fc_w.dtype if _fc_w is not None else _draft_compute_dtype()
         hidden_states = hidden_states.to(_fc_dtype)
         result = self.model.fc(hidden_states)
         if needs_squeeze:

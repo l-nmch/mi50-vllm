@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import os
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -276,6 +278,8 @@ class DFlash2Qwen3DecoderLayer(DFlashQwen3DecoderLayer):
         self.mlp_conv = DFlashGroupedConv(
             **conv_args, prefix=maybe_prefix(prefix, "mlp_conv")
         )
+        # Set by rescale_residual_stream; scales the layer-0 residual.
+        self.residual_scale = 1.0
 
     def forward(
         self,
@@ -286,15 +290,20 @@ class DFlash2Qwen3DecoderLayer(DFlashQwen3DecoderLayer):
         if residual is None:
             residual = hidden_states
             hidden_states = self.input_layernorm(hidden_states)
+            if self.residual_scale != 1.0:
+                residual = residual * self.residual_scale
         else:
             hidden_states, residual = self.input_layernorm(hidden_states, residual)
 
         import os as _o4
         def _dbgm(tag, t):
-            if _o4.environ.get("VLLM_DF2_DEBUG_IDX") == "1":
+            if (
+                _o4.environ.get("VLLM_DF2_DEBUG_IDX") == "1"
+                and not torch.cuda.is_current_stream_capturing()
+            ):
                 try:
-                    logger.warning("[DBG_D2 %x] %s h %.4f..%.4f %s", id(self) & 0xffff, tag,
-                                   float(t.min()), float(t.max()), tuple(t.shape))
+                    logger.warning("[DBG_D2 %x] %s h %.4f..%.4f %s dt=%s", id(self) & 0xffff, tag,
+                                   float(t.min()), float(t.max()), tuple(t.shape), t.dtype)
                 except Exception as e:
                     logger.warning("[DBG_D2 %x] %s dump-fail %s", id(self) & 0xffff, tag, e)
         _dbgm("pre-attnconv", hidden_states)
@@ -307,6 +316,7 @@ class DFlash2Qwen3DecoderLayer(DFlashQwen3DecoderLayer):
 
         hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
         _dbgm("post-ln2", hidden_states)
+        _dbgm("residual-post-ln2", residual)
         hidden_states, coefficients = self.mlp_conv.prepare(hidden_states)
         _dbgm("post-mlpconv-prepare", hidden_states)
         hidden_states = self.mlp(hidden_states)
@@ -387,6 +397,34 @@ class CandidateSelector(nn.Module):
         )
 
 
+@torch.no_grad()
+def rescale_residual_stream(model, divisor: float) -> None:
+    """Shrink the draft's residual stream by `divisor` without changing its output.
+
+    Port of 0c33/mi50-vllm-lab pr-dflash2 0001 (Apache-2.0): the bf16-trained
+    DFlash2 draft's residual stream passes fp16's max (65504) within two
+    layers; cast to fp16 it turns into inf/NaN and acceptance is exactly zero
+    (vllm-project/vllm#55250). Every branch reads the stream through an
+    RMSNorm and the grouped conv's `finish` is linear in the branch output,
+    so scaling each branch's output projection -- and the layer-0 residual --
+    by one constant leaves everything the draft computes unchanged. Part of
+    the scale goes on the up half of gate_up_proj so the MLP's intermediate
+    product cannot overflow either. Powers of two keep the weight scaling
+    exact. Applied at load time for fp16 drafts only;
+    VLLM_DFLASH2_FP16_RESIDUAL_DIVISOR=1 turns it off.
+    """
+    up_divisor = min(divisor, 8.0)
+    for layer in model.layers:
+        o_proj = layer.self_attn.o_proj
+        o_proj.weight.mul_(1.0 / divisor)
+        if getattr(o_proj, "bias", None) is not None:
+            o_proj.bias.mul_(1.0 / divisor)
+        gate_up = layer.mlp.gate_up_proj.weight
+        gate_up[gate_up.shape[0] // 2 :].mul_(1.0 / up_divisor)
+        layer.mlp.down_proj.weight.mul_(up_divisor / divisor)
+        layer.residual_scale = 1.0 / divisor
+
+
 class DFlash2Qwen3Model(DFlashQwen3Model):
     decoder_layer_cls = DFlash2Qwen3DecoderLayer
 
@@ -436,12 +474,43 @@ class DFlash2Qwen3ForCausalLM(DFlashQwen3ForCausalLM):
             soft_cap=softcap if softcap > 0 else None,
         )
 
+    def load_weights(self, weights):
+        loaded = super().load_weights(weights)
+        # fp16 drafts only (gfx906 has no bf16; fp16 targets cast the draft
+        # too). VLLM_DFLASH2_FP16_RESIDUAL_DIVISOR=1 restores old behaviour.
+        divisor = float(os.environ.get("VLLM_DFLASH2_FP16_RESIDUAL_DIVISOR", "32"))
+        o_proj = self.model.layers[0].self_attn.o_proj
+        # Quantized drafts (GPTQ/compreesed) have no dense `.weight` — the
+        # rescale applies to fp16 dense drafts only; skip when absent.
+        _w = getattr(o_proj, "weight", None)
+        if _w is not None and _w.dtype == torch.float16 and divisor != 1.0:
+            rescale_residual_stream(self.model, divisor)
+            logger.info(
+                "DFlash2 draft in float16: residual stream scaled by 1/%g", divisor
+            )
+        return loaded
+
     def compute_candidates(
         self, hidden_states: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.candidate_logits_processor.get_top_k_tokens(
+        out = self.candidate_logits_processor.get_top_k_tokens(
             self.lm_head, hidden_states, self.model.candidate_selector.top_k
         )
+        if os.environ.get("VLLM_DF2_CAND_DUMP") == "1":
+            # microscope: dump the first block's top-8 candidate ids per call
+            try:
+                ids = out[0]
+                if ids.dim() == 3:
+                    row = ids[0][0]
+                elif ids.dim() == 2:
+                    row = ids[0]
+                else:
+                    row = ids.reshape(-1)[:8]
+                with open("/tmp/df2_cand_dump.log", "a") as f:
+                    f.write("CAND " + " ".join(str(int(x)) for x in row[:8].tolist()) + "\n")
+            except Exception:
+                pass
+        return out
 
 
 EntryClass = DFlash2Qwen3ForCausalLM
