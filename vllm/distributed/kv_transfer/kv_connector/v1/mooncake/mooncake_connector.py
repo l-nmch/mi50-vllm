@@ -340,11 +340,35 @@ def _group_remap_from_regions(
             continue
         prev = gmap.get(lr.group_index)
         if prev is not None and prev != rr.group_index:
+            logger.error(
+                "GROUP-DUMP: inconsistent: layer=%s local_g=%d remote_g=%d "
+                "(earlier local_g=%d -> remote_g=%d)",
+                lr.layer_name, lr.group_index, rr.group_index,
+                lr.group_index, prev,
+            )
+            _dump_group_tables(local_regions, remote_regions)
             return None  # inconsistent mapping
         gmap[lr.group_index] = rr.group_index
     if not gmap or len(set(gmap.values())) != len(gmap):
+        logger.error("GROUP-DUMP: not-one-to-one gmap=%s", gmap)
+        _dump_group_tables(local_regions, remote_regions)
         return None  # not one-to-one
     return gmap
+
+
+def _dump_group_tables(
+    local_regions: list[TransferRegion],
+    remote_regions: list[TransferRegion],
+) -> None:
+    """Diagnostic: full (layer_name -> group_index) tables for both sides."""
+    loc = sorted({(r.layer_index, r.layer_name, r.group_index) for r in local_regions})
+    rem = sorted({(r.layer_index, r.layer_name, r.group_index) for r in remote_regions})
+    logger.error("GROUP-DUMP local (layer/g) count=%d:", len(loc))
+    for li, ln, g in loc:
+        logger.error("  L %3d %-46s g=%d", li, ln, g)
+    logger.error("GROUP-DUMP remote (layer/g) count=%d:", len(rem))
+    for li, ln, g in rem:
+        logger.error("  R %3d %-46s g=%d", li, ln, g)
 
 
 def _align_transfer_regions(
