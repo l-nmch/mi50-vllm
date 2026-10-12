@@ -215,6 +215,11 @@ class SchedulerStats:
 
     perf_stats: PerfStats | None = None
 
+    # Per-request prefill progress (log-only). List of
+    # (short_request_id, computed_tokens, prompt_tokens) for requests whose
+    # prefill has not yet completed; capped at a few entries.
+    prefill_progress: list[tuple[str, int, int]] | None = None
+
 
 @dataclass
 class RequestStateStats:

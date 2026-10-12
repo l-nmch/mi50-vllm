@@ -2886,7 +2886,13 @@ class Scheduler(SchedulerInterface):
         )
         num_running, num_waiting = self.get_request_counts()
         num_deferred = len(self.deferred_waiting)
+        prefill_progress = [
+            (r.request_id[:8], int(r.num_computed_tokens), int(r.num_prompt_tokens))
+            for r in self.running
+            if int(r.num_computed_tokens) < int(r.num_prompt_tokens)
+        ][:4] or None
         return SchedulerStats(
+            prefill_progress=prefill_progress,
             num_running_reqs=num_running,
             num_waiting_reqs=num_waiting - num_deferred,
             num_skipped_waiting_reqs=num_deferred,

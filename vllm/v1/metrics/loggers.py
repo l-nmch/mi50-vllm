@@ -313,6 +313,14 @@ class LoggingStatLogger(StatLoggerBase):
         if not self.connector_prefix_caching_metrics.empty:
             log_parts.append("External prefix cache hit rate: %.1f%%")
             log_args.append(self.connector_prefix_caching_metrics.hit_rate * 100)
+        if self.last_scheduler_stats.prefill_progress:
+            log_parts.append("Prefill: %s")
+            log_args.append(
+                " · ".join(
+                    f"{rid} {c}/{t} ({100.0 * c / max(t, 1):.1f}%)"
+                    for rid, c, t in self.last_scheduler_stats.prefill_progress
+                )
+            )
         if not self.mm_caching_metrics.empty:
             log_parts.append("MM cache hit rate: %.1f%%")
             log_args.append(self.mm_caching_metrics.hit_rate * 100)
