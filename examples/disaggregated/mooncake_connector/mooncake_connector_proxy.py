@@ -314,6 +314,9 @@ async def _handle_completions(api: str, request: Request):
 
     try:
         req_data = await request.json()
+        # llama-swap forwards its model id (e.g. "Qwen3.6-27B"); the engines serve
+        # a single name (--served-model-name gb). Rewrite it, or vLLM 404s.
+        req_data["model"] = os.environ.get("PD_SERVED_MODEL", "gb")
         request_id = str(uuid.uuid4())
 
         # Get the next prefill client in round-robin fashion
@@ -361,6 +364,22 @@ async def handle_completions(request: Request):
 @app.post("/v1/chat/completions")
 async def handle_chat_completions(request: Request):
     return await _handle_completions("/v1/chat/completions", request)
+
+
+@app.get("/health")
+async def health():
+    # llama-swap readiness probe (checkEndpoint default /health) + LB probes.
+    return {"status": "ok", "service": "mooncake-pd-proxy"}
+
+
+@app.get("/")
+async def root():
+    return {"status": "ok", "service": "mooncake-pd-proxy"}
+
+
+@app.get("/v1/models")
+async def list_models():
+    return {"object": "list", "data": [{"id": "gb", "object": "model", "created": 0, "owned_by": "mooncake-pd-proxy"}]}
 
 
 if __name__ == "__main__":
