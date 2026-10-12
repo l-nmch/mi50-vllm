@@ -309,6 +309,44 @@ def _validate_asymmetric_region_lengths(
     return None
 
 
+def _group_remap_from_regions(
+    local_regions: list[TransferRegion],
+    remote_regions: list[TransferRegion],
+) -> dict[int, int] | None:
+    """Map local group_index -> remote group_index via the layer-name pairing.
+
+    Producer and consumer engines can enumerate their transfer groups in
+    different orders when their configurations differ (e.g. a spec-decode
+    consumer vs a plain producer on a hybrid model). The recurring-region
+    keying below (layer_name, occurrence) identifies layers reliably across
+    both sides, so the group correspondence is derived from it. Returns None
+    when the pairing is absent or ambiguous.
+    """
+
+    def keyed(regions: list[TransferRegion]):
+        counts: dict[str, int] = {}
+        out = []
+        for r in regions:
+            occ = counts.get(r.layer_name, 0)
+            counts[r.layer_name] = occ + 1
+            out.append(((r.layer_name, occ), r))
+        return out
+
+    remote_by_key = dict(keyed(remote_regions))
+    gmap: dict[int, int] = {}
+    for key, lr in keyed(local_regions):
+        rr = remote_by_key.get(key)
+        if rr is None:
+            continue
+        prev = gmap.get(lr.group_index)
+        if prev is not None and prev != rr.group_index:
+            return None  # inconsistent mapping
+        gmap[lr.group_index] = rr.group_index
+    if not gmap or len(set(gmap.values())) != len(gmap):
+        return None  # not one-to-one
+    return gmap
+
+
 def _align_transfer_regions(
     local_regions: list[TransferRegion],
     remote_regions: list[TransferRegion],
@@ -367,15 +405,25 @@ def _align_transfer_regions(
                 ),
             )
         if local_region.group_index != remote_region.group_index:
-            return (
-                [],
-                [],
-                (
-                    "Mooncake registered group index mismatch for "
-                    f"{local_region.layer_name}: producer="
-                    f"{local_region.group_index}, consumer="
-                    f"{remote_region.group_index}."
-                ),
+            # Configs can enumerate transfer groups in different orders (spec
+            # vs no-spec engines). Layer identity already matched above; accept
+            # when a consistent one-to-one group remap exists.
+            remap = _group_remap_from_regions(local_regions, remote_regions)
+            if remap is None:
+                return (
+                    [],
+                    [],
+                    (
+                        "Mooncake registered group index mismatch for "
+                        f"{local_region.layer_name}: producer="
+                        f"{local_region.group_index}, consumer="
+                        f"{remote_region.group_index} (no consistent remap)."
+                    ),
+                )
+            logger.warning(
+                "Mooncake transfer-group order differs between engines; "
+                "remapping groups %s by layer identity.",
+                sorted(remap.items()),
             )
         aligned_local.append(local_region)
         aligned_remote.append(remote_region)
@@ -1510,6 +1558,7 @@ class MooncakeConnectorWorker:
         err_msg: str | None = None
         remote_session = f"{agent_meta.remote_hostname}:{agent_meta.remote_port}"
 
+        gmap = _group_remap_from_regions(local_regions, remote_regions)
         for d_req_id, send_meta in ready_reqs:
             _, remote_block_ids_per_group = agent_meta.req_blocks[d_req_id]
 
@@ -1517,6 +1566,16 @@ class MooncakeConnectorWorker:
                 len(g) == 0 for g in remote_block_ids_per_group
             ):
                 continue
+
+            if gmap is not None:
+                # Remote groups may be ordered differently; reindex into the
+                # local group order before the positional zips below.
+                n_local_groups = len(send_meta.local_block_ids)
+                reordered = [[] for _ in range(n_local_groups)]
+                for lg, rg in gmap.items():
+                    if lg < n_local_groups and rg < len(remote_block_ids_per_group):
+                        reordered[lg] = remote_block_ids_per_group[rg]
+                remote_block_ids_per_group = reordered
 
             if len(send_meta.local_block_ids) != len(remote_block_ids_per_group):
                 logger.error(
