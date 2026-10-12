@@ -1655,10 +1655,10 @@ class MooncakeConnectorWorker:
             )
 
             for local_region, remote_region in zip(local_regions, remote_regions):
-                assert local_region.group_index == remote_region.group_index, (
-                    "Aligned Mooncake transfer regions must belong to the same "
-                    "KV group."
-                )
+                # Group indices may differ between engines (see
+                # _group_remap_from_regions); the remote per-group lists were
+                # already reordered into local group order above, so only the
+                # LOCAL index is used from here on.
                 group_index = local_region.group_index
                 assert group_index < len(local_block_ids_by_group), (
                     "Transfer region references a missing KV group."
