@@ -29,6 +29,8 @@ from collections.abc import Iterable
 from itertools import islice
 from typing import Any
 
+import os
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -113,6 +115,21 @@ class Qwen2MoeMLP(nn.Module):
         self.expert_gate = expert_gate
 
     def forward(self, x):
+        # --- gfx906 megakernel port (rail stage 2b): gated decode path ---
+        # Gate OFF by default -> zero behavior change. When VLLM_GFX906_MGK_MLP=1
+        # and shape == (8, HID) fp16 (the spec-verify pass width), the megakernel
+        # MLP op replaces [quant + gate_up gemv + silu + quant + down gemv]; the
+        # stock TP all-reduce is then applied (same math as RowParallelLinear).
+        if (self.expert_gate is None
+                and os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1"):
+            from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
+            _op = _mgk_mlp_op.get_op(self)
+            if _op is not None and _op.enabled(x):
+                out = _op.run(x)
+                import vllm.distributed.parallel_state as _ps
+                out = _ps.get_tp_group().all_reduce(out)
+                return out.to(x.dtype)
+        # --- stock path (unchanged) ---
         gate_up, _ = self.gate_up_proj(x)
         out = self.act_fn(gate_up)
         out, _ = self.down_proj(out)
