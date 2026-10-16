@@ -46,10 +46,18 @@ class MGKMlpOp:
             raise RuntimeError("_dot4_b/_dot4_bs not present (dot4 mode off?)")
 
         dev = torch.device("cuda", torch.cuda.current_device())
-        self.wgu = gu.detach().to(dev, non_blocking=False).contiguous()      # [8704, 5120] i8
-        self.wdn = dn.detach().to(dev, non_blocking=False).contiguous()      # [5120, 4352] i8
-        if tuple(self.wgu.shape) != (MGU, HID) or tuple(self.wdn.shape) != (HID, MG):
-            raise RuntimeError(f"unexpected dot4 shapes {tuple(self.wgu.shape)} {tuple(self.wdn.shape)}")
+
+        def _to_nk(t, N, K):
+            # live _dot4_b forms observed: [N,K] (builder) or [K/16, N, 16] (exllama v2
+            # repack). The 16-block decomposes K exactly; permute back to [N,K].
+            if tuple(t.shape) == (N, K):
+                return t
+            if tuple(t.shape) == (K // 16, N, 16):
+                return t.permute(1, 0, 2).reshape(N, K)
+            raise RuntimeError(f"dot4 layout {tuple(t.shape)} unsupported for {N}x{K}")
+
+        self.wgu = _to_nk(gu.detach().to(dev, non_blocking=False).contiguous(), MGU, HID)
+        self.wdn = _to_nk(dn.detach().to(dev, non_blocking=False).contiguous(), HID, MG)
         gu_s = gu_bs.detach().to(dev, dtype=torch.float32)
         dn_s = dn_bs.detach().to(dev, dtype=torch.float32)
         self.wgu_s = gu_s.unsqueeze(0).expand(NGU, -1).contiguous()          # [40, 8704] f32 tiled
