@@ -44,11 +44,15 @@ class _Prof:
         self.wall0 = _t.perf_counter()
 
     def tick(self, stream_obj):
+        if torch.cuda.is_current_stream_capturing():
+            return None  # never touch events during capture
         self.e0[self.i].record(stream_obj)
         return self.i
 
     def tock(self, i, stream_obj):
         import logging as _lg
+        if i is None or torch.cuda.is_current_stream_capturing():
+            return
         self.e1[i].record(stream_obj)
         self.i += 1
         if self.i >= self.cap:
