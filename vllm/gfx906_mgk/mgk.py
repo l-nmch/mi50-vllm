@@ -31,8 +31,11 @@ def mgk_lib():
         lib.mgk_serve_status.restype = ctypes.c_char_p
         ver = lib.mgk_serve_version()
         status = lib.mgk_serve_status().decode()
+        # stage-2 entry: the MLP decode launch (raw pointers + stream).
+        lib.mgk_mlp_launch.restype = ctypes.c_int
+        lib.mgk_mlp_launch.argtypes = [ctypes.c_void_p] * 16
         logger.info("MGK serving rail loaded: %s (version %d)", status, ver)
         _LIB = lib
-    except OSError as e:
+    except (OSError, AttributeError) as e:
         logger.warning("MGK serving rail not loadable at %s: %s", path, e)
     return _LIB
