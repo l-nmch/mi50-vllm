@@ -16,14 +16,27 @@ inside a serving vLLM, env-gated, A/B-able, reversible.
 - lm_head: note the vnext "greedy_top1_mintokens" attempt was REJECTED by them —
   deprioritize.
 
-## Stage plan
-1. **This rail** — `libmgk_serve.so` CDLL + health probe + env gate (`VLLM_GFX906_MGK_*`, default OFF).
-2. **MLP decode op** — `mlp_layer3` (b8-batched gu/dn, bit-exact vs standalone vehicle
-   verified) replaces the fork MLP decode path for gate-on; weight bridge = sibling of
-   `_build_dot4_layout` (GPTQ quad unpack already exists there for the same tensors).
-   Numeric gate: output vs the fork's path on identical inputs (poisoned checker).
+## Stage plan (status 2026-10-16)
+1. **Rail** — DONE (8e4be96dda): `libmgk_serve.so` CDLL + health probe + env gate.
+2. **MLP decode op** — CORE DONE (161850e376): mlp_layer3 kernel linked as `mgk_mlp_launch`
+   (extern C, raw pointers + stream); build script compiles kernel extract + wrapper + smoke;
+   smoke `MGK_MLP_LAUNCH_OK` on live GPU. REMAINING (next session, in order):
+   a. **Weight bridge** — python fn building `wgu/wgu_z/wgu_s/wdn/wdn_z/wdn_s` layouts from the
+      checkpoint tensors at load time; REUSE the megakernel-proto extractor repack logic (the
+      one that produced real_mlp/rank*/gu_i8.bin byte-exact). Verify bit-exact vs those bins.
+   b. **Call-site wiring** — MLP layer forward in the fork: when `VLLM_GFX906_MGK_MLP=1` AND
+      packed decode conditions (mirror `_GDN_EMPTY_CORE_OUT` guards), call the op with torch
+      buffers via ctypes (data_ptr); ELSE the stock path unchanged. MUST be a registered
+      custom op with in-place out (cudagraph fullgraph constraint) or graph-break-free; check
+      whether decode runs eager vs cudagraph in this fork first.
+   c. **NUMERIC GATE (mandatory before any perf claim)** — same inputs through stock vs mkp
+      path; poisoned checker; expect bit-close (the standalone gates were bit-exact; serving
+      numerics via dot4-era quant chains = verify not assume).
+   d. **Image build** — copy libmgk_serve.so to /usr/local/lib + package into the image
+      (Dockerfile COPY), keep gate default OFF.
+   e. **Serve boot + A/B** — dossier gates: >=255/>=225 code, >=1.5x prose; never averaged.
 3. **GDN core phases** — conv/gnorm/recurrent into the GDN decode call site.
-4. **A/B per the handoff dossier gates** (>=255/>=225 code, >=1.5x prose; never averaged).
+4. **A/B per the handoff dossier gates.**
 
 ## Constraints (from the machine's history — do not relearn)
 - Any data-dependent branch/`torch.compiler.disable` inside a traced apply aborts
