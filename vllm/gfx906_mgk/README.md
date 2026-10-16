@@ -18,9 +18,14 @@ inside a serving vLLM, env-gated, A/B-able, reversible.
 
 ## Stage plan (status 2026-10-16)
 1. **Rail** — DONE (8e4be96dda): `libmgk_serve.so` CDLL + health probe + env gate.
-2. **MLP decode op** — CORE DONE (161850e376): mlp_layer3 kernel linked as `mgk_mlp_launch`
-   (extern C, raw pointers + stream); build script compiles kernel extract + wrapper + smoke;
-   smoke `MGK_MLP_LAUNCH_OK` on live GPU. REMAINING (next session, in order):
+2. **MLP decode op** — SERVES + ALIGNMENT v2 LANDED. History: v1 kernel in rail (161850e376);
+   custom-op dispatch fix (7e02089b3a) after the python-if folded at trace (FIRST RUN=0);
+   SERVED live (256 FIRST RUN) but spec acceptance 0% = fixed-scale-7 activation convention
+   vs the fork per-token dynamic. ALIGNMENT v2 (12c37fefbc + 830f82471c): per-token amax/127
+   quant for x and pq with row-scale folds in-kernel; weights from the fork own _dot4_b/_dot4_bs
+   (tiled col scales, z=0); warmup relocated to base_loader post process_weights_after_loading;
+   offline f64 golden PASS (rel 2.6e-4). WIN6 = acceptance retest in flight.
+   ORIGINAL v1 TODO LIST (kept for reference):
    a. **Weight bridge** — python fn building `wgu/wgu_z/wgu_s/wdn/wdn_z/wdn_s` layouts from the
       checkpoint tensors at load time; REUSE the megakernel-proto extractor repack logic (the
       one that produced real_mlp/rank*/gu_i8.bin byte-exact). Verify bit-exact vs those bins.
