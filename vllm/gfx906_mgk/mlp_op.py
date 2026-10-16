@@ -43,13 +43,13 @@ class _Prof:
         self._t = _t
         self.wall0 = _t.perf_counter()
 
-    def tick(self, stream):
-        self.e0[self.i].record(stream)
+    def tick(self, stream_obj):
+        self.e0[self.i].record(stream_obj)
         return self.i
 
-    def tock(self, i, stream):
+    def tock(self, i, stream_obj):
         import logging as _lg
-        self.e1[i].record(stream)
+        self.e1[i].record(stream_obj)
         self.i += 1
         if self.i >= self.cap:
             torch.cuda.synchronize()
@@ -124,8 +124,9 @@ class MGKMlpOp:
             self._first_run_logged = True
             if os.environ.get("VLLM_GFX906_MGK_PROFILE", "0") == "1":
                 self._prof = _Prof()
-        stream = torch.cuda.current_stream().cuda_stream
-        _pi = self._prof.tick(stream) if getattr(self, "_prof", None) else None
+        _cs = torch.cuda.current_stream()
+        stream = _cs.cuda_stream
+        _pi = self._prof.tick(_cs) if getattr(self, "_prof", None) else None
         self.tmp8.copy_(x, non_blocking=True)  # fp16 -> fp32 into the kernel's quant input
         e = self.lib.mgk_mlp_launch(
             self.tmp8.data_ptr(), None, self.tmp8.data_ptr(),
@@ -140,7 +141,7 @@ class MGKMlpOp:
         if e != 0:
             raise RuntimeError(f"mgk_mlp_launch failed: {e}")
         if _pi is not None:
-            self._prof.tock(_pi, stream)
+            self._prof.tock(_pi, _cs)
         return self.y8
 
 
