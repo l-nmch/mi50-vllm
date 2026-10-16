@@ -124,3 +124,61 @@ def get_op(mlp_module) -> "MGKMlpOp | None":
         op = MGKMlpOp(layer_idx)
         _OPS[key] = op
     return op
+
+# ---------------------------------------------------------------------------
+# Registered custom op (the fork's dispatch law: never a python-if inside a
+# compiled region — it constant-folds at trace time; dot4's comment, banked).
+# The op is opaque to inductor; its BODY runs at execution/capture time with
+# the true shapes, so the (8, HID) branch is evaluated per capture/step.
+# ---------------------------------------------------------------------------
+import itertools  # noqa: E402
+
+from torch.library import custom_op  # noqa: E402
+
+_REG: dict = {}
+_IDS = itertools.count(1)
+
+
+def get_id(mlp_module) -> int:
+    """Register (module, op-or-None) and return the op_id baked into graphs."""
+    key = id(mlp_module)
+    for oid, (m, _op) in _REG.items():
+        if m is mlp_module:
+            return oid
+    oid = next(_IDS)
+    op = None
+    if mgk.mgk_enabled():
+        prefix = getattr(mlp_module.gate_up_proj, "prefix", "")
+        try:
+            layer_idx = int(prefix.split("layers.")[1].split(".")[0])
+            op = MGKMlpOp(layer_idx)
+        except (IndexError, ValueError):
+            logger.warning("MGK: no layer index in prefix %r; stock path", prefix)
+        except Exception as e:  # never let init break serving
+            logger.warning("MGK MLP op init failed for %s: %s", prefix, e)
+    _REG[oid] = (mlp_module, op)
+    return oid
+
+
+@custom_op("gfx906_mgk::mlp_forward", mutates_args=())
+def mlp_forward(x: torch.Tensor, op_id: int) -> torch.Tensor:
+    mod, op = _REG[op_id]
+    if op is not None and op.enabled(x):
+        out = op.run(x)
+        import vllm.distributed.parallel_state as _ps
+        out = _ps.get_tp_group().all_reduce(out)
+        return out.to(x.dtype)
+    # stock fallback (eager); mirrors Qwen2MoeMLP.forward exactly
+    gate_up, _ = mod.gate_up_proj(x)
+    y = mod.act_fn(gate_up)
+    y, _ = mod.down_proj(y)
+    if mod.expert_gate is not None:
+        import torch.nn.functional as _F
+        y = _F.sigmoid(mod.expert_gate(x)[0]) * y
+    return y
+
+
+@mlp_forward.register_fake
+def _(x: torch.Tensor, op_id: int) -> torch.Tensor:
+    return torch.empty_like(x)
+

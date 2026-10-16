@@ -375,7 +375,8 @@ class Qwen3_5ForCausalLMBase(
             _n = 0
             for _m in self.modules():
                 if type(_m).__name__ == "Qwen2MoeMLP" and _m.expert_gate is None:
-                    if _mgk_mlp_op.get_op(_m) is not None:
+                    _oid = _mgk_mlp_op.get_id(_m)
+                    if _mgk_mlp_op._REG[_oid][1] is not None:
                         _n += 1
             import logging as _lg
             _lg.getLogger(__name__).info("MGK MLP ops pre-built: %d layers", _n)

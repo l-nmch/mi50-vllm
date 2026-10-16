@@ -116,19 +116,13 @@ class Qwen2MoeMLP(nn.Module):
 
     def forward(self, x):
         # --- gfx906 megakernel port (rail stage 2b): gated decode path ---
-        # Gate OFF by default -> zero behavior change. When VLLM_GFX906_MGK_MLP=1
-        # and shape == (8, HID) fp16 (the spec-verify pass width), the megakernel
-        # MLP op replaces [quant + gate_up gemv + silu + quant + down gemv]; the
-        # stock TP all-reduce is then applied (same math as RowParallelLinear).
+        # Dispatch goes through a REGISTERED CUSTOM OP (opaque to the compiler;
+        # the shape branch runs at execution/capture time). A python-if here
+        # would constant-fold at trace time — the fork dot4 dispatch law.
         if (self.expert_gate is None
                 and os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1"):
             from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
-            _op = _mgk_mlp_op.get_op(self)
-            if _op is not None and _op.enabled(x):
-                out = _op.run(x)
-                import vllm.distributed.parallel_state as _ps
-                out = _ps.get_tp_group().all_reduce(out)
-                return out.to(x.dtype)
+            return torch.ops.gfx906_mgk.mlp_forward(x, _mgk_mlp_op.get_id(self))
         # --- stock path (unchanged) ---
         gate_up, _ = self.gate_up_proj(x)
         out = self.act_fn(gate_up)
