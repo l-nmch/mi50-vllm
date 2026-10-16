@@ -15,6 +15,20 @@ from torch.distributed import PrefixStore, ProcessGroup
 from torch.distributed.distributed_c10d import is_nccl_available
 
 import vllm.envs as envs
+
+
+# --- gfx906 megakernel port: EARLY custom-op registration -------------------
+# vLLM validates compilation-config custom_ops at engine init, BEFORE the model
+# load runs our (lazy) mlp_op import; without this the '+gfx906_mgk::mlp_forward'
+# declaration is inert (boot warning). Import the module here (cheap; no build)
+# so torch.ops.gfx906_mgk exists by validation time. Env-gated, never fatal.
+import os as _os
+if _os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1":
+    try:
+        import vllm.gfx906_mgk.mlp_op as _mgk_mlp_op_probe  # noqa: F401
+    except Exception:
+        pass
+
 from vllm.logger import init_logger
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
