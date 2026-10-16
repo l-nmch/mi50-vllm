@@ -47,7 +47,14 @@ class MGKMlpOp:
         rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
         dev = torch.device("cuda", torch.cuda.current_device())
 
-        sh = build_mlp_shards(_model_dir(), layer_idx, rank)
+        import numpy as np
+
+        cache = os.path.join(_model_dir(), ".mgk_cache", f"rank{rank}", f"L{layer_idx}.npz")
+        if os.path.exists(cache):
+            z = np.load(cache)
+            sh = {k: z[k] for k in z.files}
+        else:
+            sh = build_mlp_shards(_model_dir(), layer_idx, rank)
 
         def t8(a):
             return torch.from_numpy(a).to(dev).contiguous()
@@ -82,6 +89,9 @@ class MGKMlpOp:
 
     def run(self, x: torch.Tensor) -> torch.Tensor:
         """x: normed hidden states fp16 [8, HID] -> down partial fp32 [8, HID]."""
+        if not getattr(self, "_first_run_logged", False):
+            logger.info("MGK MLP op FIRST RUN layer %d", self.layer_idx)
+            self._first_run_logged = True
         stream = torch.cuda.current_stream().cuda_stream
         self.tmp8.copy_(x, non_blocking=True)  # fp16 -> fp32 cast into tmp8
         e = self.lib.mgk_mlp_launch(
