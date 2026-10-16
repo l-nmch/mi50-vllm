@@ -91,6 +91,14 @@ class BaseModelLoader(ABC):
 
             process_weights_after_loading(model, model_config, target_device)
 
+            # --- gfx906 megakernel port: prefill module timers (env-gated, off by default) ---
+            if os.environ.get("VLLM_GFX906_PRETIME", "0") == "1":
+                try:
+                    from vllm.gfx906_mgk import pretime as _pretime
+                    _pretime.activate()
+                except Exception as _e:
+                    logger.warning("pretime activation failed: %s", _e)
+
             # --- gfx906 megakernel port: build MLP ops post-load (gate-gated) ---
             # _dot4_b/_dot4_bs exist now; building pre-compile/pre-capture is load-bearing.
             if os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1":
