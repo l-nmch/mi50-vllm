@@ -367,6 +367,19 @@ class Qwen3_5ForCausalLMBase(
             self.model.make_empty_intermediate_tensors
         )
 
+        # --- gfx906 megakernel port: pre-build MLP ops at init (gate-gated) ---
+        # MUST run before cudagraph capture: builds (npz load + allocations) must
+        # not happen inside capture/tracing. Inert unless the gate is on.
+        if os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1":
+            from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
+            _n = 0
+            for _m in self.modules():
+                if type(_m).__name__ == "Qwen2MoeMLP" and _m.expert_gate is None:
+                    if _mgk_mlp_op.get_op(_m) is not None:
+                        _n += 1
+            import logging as _lg
+            _lg.getLogger(__name__).info("MGK MLP ops pre-built: %d layers", _n)
+
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.model.embed_input_ids(input_ids)
 
