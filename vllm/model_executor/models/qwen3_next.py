@@ -864,20 +864,6 @@ class Qwen3NextForCausalLM(
         # Set MoE hyperparameters
         self.set_moe_parameters()
 
-        # --- gfx906 megakernel port: pre-build MLP ops at init (gate-gated) ---
-        # Building after load (outside tracing/cudagraph capture/profile) keeps the
-        # gated forward path trace-safe; the ops are inert unless the gate is on.
-        if os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1":
-            from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
-            _n = 0
-            for _m in self.modules():
-                if type(_m).__name__ == "Qwen2MoeMLP" and _m.expert_gate is None:
-                    _oid = _mgk_mlp_op.get_id(_m)
-                    if _mgk_mlp_op._REG[_oid][1] is not None:
-                        _n += 1
-            import logging as _lg
-            _lg.getLogger(__name__).info("MGK MLP ops pre-built: %d layers", _n)
-
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.model.embed_input_ids(input_ids)
 

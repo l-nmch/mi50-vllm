@@ -1,15 +1,18 @@
-"""Torch-side driver for the megakernel MLP decode op (rail stage 2b).
+"""Torch-side driver for the megakernel MLP decode op — rail stage 2, alignment v2.
 
-Consumes the post_attention_layernorm'd hidden states (fp16, [8, HID]) and runs
-mlp_layer3 via libmgk_serve.so (raw pointers, current stream). All buffers are
-pre-allocated per MLP instance (cudagraph-safe: no allocs, no syncs in run()).
+v2 changes (acceptance-alignment pass):
+  - activations: PER-TOKEN dynamic quant (amax/127, fork _dot4_act_quant parity)
+    for both x and the silu intermediate; row-scale folds live in the kernel.
+  - weights: consumed DIRECTLY from the fork's own layer._dot4_b / layer._dot4_bs
+    (the exact tensors the stock dot4 path serves with; per-column requant form).
+    The kernel's group layout is fed a tiled view: sc = bs broadcast per 128-group,
+    z = zeros. Built at op-construction (post-load: base_loader warmup guarantees
+    _dot4_b exists; see model_loader/base_loader.py).
 
-Returned tensor = the per-rank DOWN PARTIAL [8, HID] fp32; the caller (the fork's
-MLP patch) applies the TP all-reduce (same math the stock RowParallelLinear does).
-
-Gating (v1): VLLM_GFX906_MGK_MLP=1 AND x.shape[0] == 8 (the spec-verify pass width
-the kernel was built for). Anything else -> None -> stock path.
+Dispatch: registered custom op gfx906_mgk::mlp_forward (opaque to the compiler;
+branch evaluated at execution/capture time). Gate: VLLM_GFX906_MGK_MLP=1.
 """
+import itertools
 import logging
 import os
 
@@ -23,52 +26,38 @@ TB = 8
 HID = 5120
 MG = 4352
 MGU = 8704
-
-_OPS = {}
-
-
-def _model_dir() -> str:
-    return os.environ.get(
-        "VLLM_GFX906_MGK_MODEL",
-        "/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR",
-    )
+GRAN = 128
+NGU = HID // GRAN      # 40 groups (gate/up K=5120)
+NGD = MG // GRAN       # 34 groups (down K=4352)
 
 
 class MGKMlpOp:
-    """One per MLP layer instance (built lazily, only when the gate is on)."""
-
-    def __init__(self, layer_idx: int):
-        from vllm.gfx906_mgk.weights import build_mlp_shards
-
-        self.layer_idx = layer_idx
-        self.lib = mgk.mgk_lib()
-        if self.lib is None:
+    def __init__(self, mlp_module):
+        from_v = mgk.mgk_lib()
+        if from_v is None:
             raise RuntimeError("mgk rail not loadable")
-        rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
+        self.lib = from_v
+
+        gu = getattr(mlp_module.gate_up_proj, "_dot4_b", None)
+        gu_bs = getattr(mlp_module.gate_up_proj, "_dot4_bs", None)
+        dn = getattr(mlp_module.down_proj, "_dot4_b", None)
+        dn_bs = getattr(mlp_module.down_proj, "_dot4_bs", None)
+        if gu is None or dn is None or gu_bs is None or dn_bs is None:
+            raise RuntimeError("_dot4_b/_dot4_bs not present (dot4 mode off?)")
+
         dev = torch.device("cuda", torch.cuda.current_device())
+        self.wgu = gu.detach().to(dev, non_blocking=False).contiguous()      # [8704, 5120] i8
+        self.wdn = dn.detach().to(dev, non_blocking=False).contiguous()      # [5120, 4352] i8
+        if tuple(self.wgu.shape) != (MGU, HID) or tuple(self.wdn.shape) != (HID, MG):
+            raise RuntimeError(f"unexpected dot4 shapes {tuple(self.wgu.shape)} {tuple(self.wdn.shape)}")
+        gu_s = gu_bs.detach().to(dev, dtype=torch.float32)
+        dn_s = dn_bs.detach().to(dev, dtype=torch.float32)
+        self.wgu_s = gu_s.unsqueeze(0).expand(NGU, -1).contiguous()          # [40, 8704] f32 tiled
+        self.wdn_s = dn_s.unsqueeze(0).expand(NGD, -1).contiguous()          # [34, 5120] f32 tiled
+        self.wgu_z = torch.zeros(NGU, MGU, dtype=torch.int8, device=dev)     # z=0 (col form)
+        self.wdn_z = torch.zeros(NGD, HID, dtype=torch.int8, device=dev)
 
-        import numpy as np
-
-        cache = os.path.join(_model_dir(), ".mgk_cache", f"rank{rank}", f"L{layer_idx}.npz")
-        if os.path.exists(cache):
-            z = np.load(cache)
-            sh = {k: z[k] for k in z.files}
-        else:
-            sh = build_mlp_shards(_model_dir(), layer_idx, rank)
-
-        def t8(a):
-            return torch.from_numpy(a).to(dev).contiguous()
-
-        self.wgu = t8(sh["gu"])       # int8 [8704, 5120]
-        self.wgu_z = t8(sh["gu_z"])   # int8 [40, 8704]
-        self.wgu_s = t8(sh["gu_sc"])  # f32  [40, 8704]
-        self.wdn = t8(sh["dn"])       # int8 [5120, 4352]
-        self.wdn_z = t8(sh["dn_z"])
-        self.wdn_s = t8(sh["dn_sc"])
-
-        f32 = torch.float32
-        i8 = torch.int8
-        i32 = torch.int32
+        f32, i8, i32 = torch.float32, torch.int8, torch.int32
         self.tmp8 = torch.empty(TB, HID, dtype=f32, device=dev)
         self.xq = torch.empty(TB, HID, dtype=i8, device=dev)
         self.gu8 = torch.empty(TB, MGU, dtype=f32, device=dev)
@@ -76,7 +65,9 @@ class MGKMlpOp:
         self.pq8 = torch.empty(TB, MG, dtype=i8, device=dev)
         self.xs16 = torch.empty(TB * (HID // 16), dtype=i32, device=dev)
         self.xsp16 = torch.empty(TB * ((MG + 15) // 16), dtype=i32, device=dev)
-        logger.info("MGK MLP op ready for layer %d (rank %d)", layer_idx, rank)
+        self.s_a = torch.empty(TB, dtype=f32, device=dev)
+        self.s_pq = torch.empty(TB, dtype=f32, device=dev)
+        logger.info("MGK MLP op v2 ready (dot4_b bridge)")
 
     def enabled(self, x: torch.Tensor) -> bool:
         return (
@@ -88,12 +79,11 @@ class MGKMlpOp:
         )
 
     def run(self, x: torch.Tensor) -> torch.Tensor:
-        """x: normed hidden states fp16 [8, HID] -> down partial fp32 [8, HID]."""
         if not getattr(self, "_first_run_logged", False):
-            logger.info("MGK MLP op FIRST RUN layer %d", self.layer_idx)
+            logger.info("MGK MLP op v2 FIRST RUN")
             self._first_run_logged = True
         stream = torch.cuda.current_stream().cuda_stream
-        self.tmp8.copy_(x, non_blocking=True)  # fp16 -> fp32 cast into tmp8
+        self.tmp8.copy_(x, non_blocking=True)  # fp16 -> fp32 into the kernel's quant input
         e = self.lib.mgk_mlp_launch(
             self.tmp8.data_ptr(), None, self.tmp8.data_ptr(),
             self.xq.data_ptr(),
@@ -101,6 +91,7 @@ class MGKMlpOp:
             self.wdn.data_ptr(), self.wdn_z.data_ptr(), self.wdn_s.data_ptr(),
             self.gu8.data_ptr(), self.y8.data_ptr(), self.pq8.data_ptr(),
             self.xs16.data_ptr(), self.xsp16.data_ptr(),
+            self.s_a.data_ptr(), self.s_pq.data_ptr(),
             stream,
         )
         if e != 0:
@@ -108,56 +99,27 @@ class MGKMlpOp:
         return self.y8
 
 
-def get_op(mlp_module) -> "MGKMlpOp | None":
-    """Per-instance op cache; returns None when the gate is off (stock path)."""
-    if not mgk.mgk_enabled():
-        return None
-    key = id(mlp_module)
-    op = _OPS.get(key)
-    if op is None:
-        prefix = getattr(mlp_module.gate_up_proj, "prefix", "")
-        try:
-            layer_idx = int(prefix.split("layers.")[1].split(".")[0])
-        except (IndexError, ValueError):
-            logger.warning("MGK gate on but no layer index in prefix %r; stock path", prefix)
-            return None
-        op = MGKMlpOp(layer_idx)
-        _OPS[key] = op
-    return op
-
-# ---------------------------------------------------------------------------
-# Registered custom op (the fork's dispatch law: never a python-if inside a
-# compiled region — it constant-folds at trace time; dot4's comment, banked).
-# The op is opaque to inductor; its BODY runs at execution/capture time with
-# the true shapes, so the (8, HID) branch is evaluated per capture/step.
-# ---------------------------------------------------------------------------
-import itertools  # noqa: E402
-
-from torch.library import custom_op  # noqa: E402
-
 _REG: dict = {}
 _IDS = itertools.count(1)
 
 
 def get_id(mlp_module) -> int:
-    """Register (module, op-or-None) and return the op_id baked into graphs."""
-    key = id(mlp_module)
+    """Register (module, op-or-None) -> id (baked into graphs as a constant)."""
     for oid, (m, _op) in _REG.items():
         if m is mlp_module:
             return oid
     oid = next(_IDS)
     op = None
     if mgk.mgk_enabled():
-        prefix = getattr(mlp_module.gate_up_proj, "prefix", "")
         try:
-            layer_idx = int(prefix.split("layers.")[1].split(".")[0])
-            op = MGKMlpOp(layer_idx)
-        except (IndexError, ValueError):
-            logger.warning("MGK: no layer index in prefix %r; stock path", prefix)
-        except Exception as e:  # never let init break serving
-            logger.warning("MGK MLP op init failed for %s: %s", prefix, e)
+            op = MGKMlpOp(mlp_module)
+        except Exception as e:
+            logger.warning("MGK MLP op init failed: %s", e)
     _REG[oid] = (mlp_module, op)
     return oid
+
+
+from torch.library import custom_op  # noqa: E402
 
 
 @custom_op("gfx906_mgk::mlp_forward", mutates_args=())
@@ -181,4 +143,3 @@ def mlp_forward(x: torch.Tensor, op_id: int) -> torch.Tensor:
 @mlp_forward.register_fake
 def _(x: torch.Tensor, op_id: int) -> torch.Tensor:
     return torch.empty_like(x)
-
