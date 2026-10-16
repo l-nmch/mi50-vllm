@@ -31,6 +31,38 @@ NGU = HID // GRAN      # 40 groups (gate/up K=5120)
 NGD = MG // GRAN       # 34 groups (down K=4352)
 
 
+class _Prof:
+    """Ring of event pairs; flush (= sync + report) every `cap` calls."""
+
+    def __init__(self, cap: int = 512):
+        self.cap = cap
+        self.e0 = [torch.cuda.Event(enable_timing=True) for _ in range(cap)]
+        self.e1 = [torch.cuda.Event(enable_timing=True) for _ in range(cap)]
+        self.i = 0
+        import time as _t
+        self._t = _t
+        self.wall0 = _t.perf_counter()
+
+    def tick(self, stream):
+        self.e0[self.i].record(stream)
+        return self.i
+
+    def tock(self, i, stream):
+        import logging as _lg
+        self.e1[i].record(stream)
+        self.i += 1
+        if self.i >= self.cap:
+            torch.cuda.synchronize()
+            kern = sum(self.e0[j].elapsed_time(self.e1[j]) for j in range(self.cap))
+            wall = (self._t.perf_counter() - self.wall0) * 1000.0
+            _lg.getLogger("mgk").info(
+                "MGK PROFILE: kern=%.3fms/call bodywall=%.3fms/call over %d",
+                kern / self.cap, wall / self.cap, self.cap,
+            )
+            self.i = 0
+            self.wall0 = self._t.perf_counter()
+
+
 class MGKMlpOp:
     def __init__(self, mlp_module):
         from_v = mgk.mgk_lib()
@@ -90,7 +122,10 @@ class MGKMlpOp:
         if not getattr(self, "_first_run_logged", False):
             logger.info("MGK MLP op v2 FIRST RUN")
             self._first_run_logged = True
+            if os.environ.get("VLLM_GFX906_MGK_PROFILE", "0") == "1":
+                self._prof = _Prof()
         stream = torch.cuda.current_stream().cuda_stream
+        _pi = self._prof.tick(stream) if getattr(self, "_prof", None) else None
         self.tmp8.copy_(x, non_blocking=True)  # fp16 -> fp32 into the kernel's quant input
         e = self.lib.mgk_mlp_launch(
             self.tmp8.data_ptr(), None, self.tmp8.data_ptr(),
@@ -104,6 +139,8 @@ class MGKMlpOp:
         )
         if e != 0:
             raise RuntimeError(f"mgk_mlp_launch failed: {e}")
+        if _pi is not None:
+            self._prof.tock(_pi, stream)
         return self.y8
 
 
