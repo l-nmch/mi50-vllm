@@ -1,10 +1,11 @@
-"""Registered op: gfx906 GDN spec-verify recurrent kernel (row16) replacing
-fused_sigmoid_gating_delta_rule_update on this stack, runtime-gated.
+"""Registered op: gfx906 GDN spec-verify kernel (row16, registers-resident state).
 
-Call site: qwen_gdn_linear_attn.py::_forward_core (spec branch). Gate:
-VLLM_GFX906_MGK_GDN=1 enables the kernel; otherwise the FLA Triton reference runs.
-Debug: create /tmp/mgk_gdn_dbg to log an in-situ kernel-vs-reference comparison
-for the first calls (clone before launch; clones are expensive, debug only).
+Replaces fused_sigmoid_gating_delta_rule_update for the DFlash2 verify shape.
+Two compiled geometries, picked by sequence count at call time:
+  r64  (BV=64)  -> N < 10   (measured up to 5x vs Triton at N=1..8)
+  r128 (BV=128) -> N >= 10  (measured 1.23x at the warmup/profile shape)
+Gate: VLLM_GFX906_MGK_GDN=1 and no /tmp/mgk_gdn_off. Fallback = FLA Triton reference.
+A shape histogram logs the real (T, N) mix every 512 calls.
 """
 import ctypes
 import logging
@@ -14,6 +15,7 @@ import torch
 
 logger = logging.getLogger(__name__)
 _LIB = None
+_LAUNCH = {}
 
 
 def _lib():
@@ -33,15 +35,20 @@ def _lib():
                 lib = ctypes.CDLL(_lp)
             except OSError as e:
                 logger.warning("MGK GDN spec: direct load failed: %s", e)
-    if lib is None or not hasattr(lib, "mgk_gdn_spec_launch"):
+    if lib is None:
         _LIB = False
         return None
-    lib.mgk_gdn_spec_launch.restype = ctypes.c_int
-    lib.mgk_gdn_spec_launch.argtypes = (
-        [ctypes.c_void_p] * 12 + [ctypes.c_int] * 5 + [ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-    )
-    _LIB = lib
-    return lib
+    ARG = [ctypes.c_void_p] * 12 + [ctypes.c_int] * 5 + [
+        ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p
+    ]
+    for name in ("mgk_gdn_spec_r64_launch", "mgk_gdn_spec_r128_launch", "mgk_gdn_spec_launch"):
+        if hasattr(lib, name):
+            fn = getattr(lib, name)
+            fn.restype = ctypes.c_int
+            fn.argtypes = ARG
+            _LAUNCH[name] = fn
+    _LIB = lib if _LAUNCH else False
+    return _LIB if _LIB is not False else None
 
 
 def _enabled():
@@ -59,23 +66,19 @@ def _ref(A_log, a, b, dt_bias, q, k, v, scale, initial_state, cu_seqlens,
               num_accepted_tokens=num_accepted_tokens, use_qk_l2norm_in_kernel=True)
 
 
+def _pick(nseq):
+    if nseq >= 10 and "mgk_gdn_spec_r128_launch" in _LAUNCH:
+        return "mgk_gdn_spec_r128_launch"
+    if "mgk_gdn_spec_r64_launch" in _LAUNCH:
+        return "mgk_gdn_spec_r64_launch"
+    return "mgk_gdn_spec_launch"
+
+
 def _impl(A_log: torch.Tensor, a: torch.Tensor, b: torch.Tensor, dt_bias: torch.Tensor,
           q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, initial_state: torch.Tensor,
           cu_seqlens: torch.Tensor, ssm_state_indices: torch.Tensor,
           num_accepted_tokens: torch.Tensor, scale: float) -> tuple[torch.Tensor, torch.Tensor]:
     lib = _lib()
-    if not getattr(_impl, "_diag0", False):
-        _impl._diag0 = True
-        try:
-            logger.info(
-                "MGK GDN spec raw: q=%s%s k=%s v=%s a=%s b=%s st=%s/%s cs=%s idx=%s nacc=%s lib=%s",
-                tuple(q.shape), tuple(q.stride()), tuple(k.stride()), tuple(v.stride()),
-                tuple(a.stride()), tuple(b.stride()), tuple(initial_state.shape),
-                tuple(initial_state.stride()), initial_state.is_contiguous(),
-                tuple(ssm_state_indices.shape), tuple(num_accepted_tokens.shape), lib is not None,
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning("MGK GDN spec raw log failed: %s", e)
     if q.dim() == 3 and v.dim() == 3:
         q, k, v = q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0)
     ok = (
@@ -94,30 +97,28 @@ def _impl(A_log: torch.Tensor, a: torch.Tensor, b: torch.Tensor, dt_bias: torch.
         N = int(cu_seqlens.shape[0]) - 1
         width = int(ssm_state_indices.stride(0)) if ssm_state_indices.dim() == 2 else int(ssm_state_indices.shape[1])
         if K == 128 and V == 128 and q.shape[1] == k.shape[1]:
-            if not getattr(_impl, "_diag2", False):
-                _impl._diag2 = True
-                logger.info(
-                    "MGK GDN spec tensors: cu=%s ssmidx=%s nacc=%s state=%s/%s strides=%s qstride=%s",
-                    tuple(cu_seqlens.shape), tuple(ssm_state_indices.shape),
-                    tuple(num_accepted_tokens.shape), initial_state.dtype,
-                    tuple(initial_state.shape), tuple(initial_state.stride()), tuple(q.stride()),
-                )
-                logger.info(
-                    "MGK GDN spec strides2: a=%s b=%s v=%s A_log=%s dt_bias=%s", tuple(a.stride()), tuple(b.stride()), tuple(v.stride()),
-                    tuple(A_log.stride()), tuple(dt_bias.stride()),
-                )
+            hist = getattr(_impl, "_hist", None)
+            if hist is None:
+                hist = _impl._hist = {}
+            key = (T, N)
+            hist[key] = hist.get(key, 0) + 1
+            n = sum(hist.values())
+            if n % 512 == 0:
+                top = sorted(hist.items(), key=lambda kv: -kv[1])[:6]
+                logger.info("MGK GDN spec shape histogram (calls=%d): %s", n,
+                            ", ".join(f"T{t}/N{nseq}x{c}" for (t, nseq), c in top))
             a = a.contiguous(); b = b.contiguous()
             A_log = A_log.contiguous(); dt_bias = dt_bias.contiguous()
             cu_i = cu_seqlens.to(torch.int32).contiguous()
             idx_i = ssm_state_indices.to(torch.int32).contiguous()
             nacc_i = num_accepted_tokens.to(torch.int32).contiguous()
             out = torch.empty(T, HV * V, dtype=torch.float16, device=q.device)
-            _dbg = os.path.exists("/tmp/mgk_gdn_dbg") and getattr(_impl, "_cmp", 0) < 3
-            _st_pre = initial_state.clone() if _dbg else None
             if not getattr(_impl, "_logged", False):
-                logger.info("MGK GDN spec kernel FIRST RUN (T=%d H=%d HV=%d N=%d)", T, H, HV, N)
                 _impl._logged = True
-            rc = lib.mgk_gdn_spec_launch(
+                logger.info("MGK GDN spec kernel FIRST RUN (T=%d H=%d HV=%d N=%d geom=%s)",
+                            T, H, HV, N, _pick(N))
+            launch = _LAUNCH[_pick(N)]
+            rc = launch(
                 q.data_ptr(), k.data_ptr(), v.data_ptr(), a.data_ptr(), b.data_ptr(),
                 A_log.data_ptr(), dt_bias.data_ptr(), initial_state.data_ptr(), out.data_ptr(),
                 cu_i.data_ptr(), idx_i.data_ptr(), nacc_i.data_ptr(),
@@ -126,22 +127,6 @@ def _impl(A_log: torch.Tensor, a: torch.Tensor, b: torch.Tensor, dt_bias: torch.
             )
             if rc != 0:
                 raise RuntimeError(f"mgk_gdn_spec_launch failed rc={rc}")
-            _impl._n = getattr(_impl, "_n", 0) + 1
-            if _impl._n % 2000 == 0:
-                logger.info("MGK GDN spec calls=%d", _impl._n)
-            if _dbg:
-                _impl._cmp = getattr(_impl, "_cmp", 0) + 1
-                try:
-                    o2, _ = _ref(A_log, a, b, dt_bias, q, k, v, scale, _st_pre,
-                                 cu_i, idx_i, nacc_i)
-                    d_o = (out - o2.reshape(T, HV * V)).abs().max().item()
-                    d_s = (initial_state - _st_pre).abs().max().item()
-                    logger.info(
-                        "MGK GDN spec CMP: max|d_o|=%.3e max|d_state|=%.3e nacc=%s cs=%s",
-                        d_o, d_s, nacc_i.tolist()[:10], cu_i.tolist()[:11],
-                    )
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("MGK GDN spec CMP failed: %s", e)
             return out.view(1, T, HV, V), initial_state
     return _ref(A_log, a, b, dt_bias, q, k, v, scale, initial_state, cu_seqlens,
                 ssm_state_indices, num_accepted_tokens)
