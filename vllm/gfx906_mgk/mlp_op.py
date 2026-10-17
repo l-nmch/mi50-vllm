@@ -83,35 +83,33 @@ class MGKMlpOp:
 
         dev = torch.device("cuda", torch.cuda.current_device())
 
-        def _to_nk(t, N, K):
-            # live _dot4_b forms observed: [N,K] (builder) or [K/16, N, 16] (exllama v2
-            # repack). The 16-block decomposes K exactly; permute back to [N,K].
-            if tuple(t.shape) == (N, K):
-                return t
+        def _to_tiled(t, N, K):
+            # The stock dot4 kernels read B TILED [K/16][N][16]; the fork's live _dot4_b is
+            # already in that form after the exllama-v2 repack. Convert only if linear.
             if tuple(t.shape) == (K // 16, N, 16):
-                return t.permute(1, 0, 2).reshape(N, K)
+                return t.detach().to(dev, non_blocking=False).contiguous()
+            if tuple(t.shape) == (N, K):
+                return t.detach().reshape(N, K // 16, 16).permute(1, 0, 2).contiguous()
             raise RuntimeError(f"dot4 layout {tuple(t.shape)} unsupported for {N}x{K}")
 
-        self.wgu = _to_nk(gu.detach().to(dev, non_blocking=False).contiguous(), MGU, HID)
-        self.wdn = _to_nk(dn.detach().to(dev, non_blocking=False).contiguous(), HID, MG)
-        gu_s = gu_bs.detach().to(dev, dtype=torch.float32)
-        dn_s = dn_bs.detach().to(dev, dtype=torch.float32)
-        self.wgu_s = gu_s.unsqueeze(0).expand(NGU, -1).contiguous()          # [40, 8704] f32 tiled
-        self.wdn_s = dn_s.unsqueeze(0).expand(NGD, -1).contiguous()          # [34, 5120] f32 tiled
-        self.wgu_z = torch.zeros(NGU, MGU, dtype=torch.int8, device=dev)     # z=0 (col form)
-        self.wdn_z = torch.zeros(NGD, HID, dtype=torch.int8, device=dev)
+        self.wgu = _to_tiled(gu, MGU, HID)          # [HID/16, 8704, 16]
+        self.wdn = _to_tiled(dn, HID, MG)           # [MG/16, 5120, 16]
+        self.wgu_s = gu_bs.detach().to(dev, dtype=torch.float16).contiguous()   # [8704]
+        self.wdn_s = dn_bs.detach().to(dev, dtype=torch.float16).contiguous()   # [5120]
 
-        f32, i8, i32 = torch.float32, torch.int8, torch.int32
-        self.tmp8 = torch.empty(TB, HID, dtype=f32, device=dev)
-        self.xq = torch.empty(TB, HID, dtype=i8, device=dev)
-        self.gu8 = torch.empty(TB, MGU, dtype=f32, device=dev)
-        self.y8 = torch.empty(TB, HID, dtype=f32, device=dev)
-        self.pq8 = torch.empty(TB, MG, dtype=i8, device=dev)
-        self.xs16 = torch.empty(TB * (HID // 16), dtype=i32, device=dev)
-        self.xsp16 = torch.empty(TB * ((MG + 15) // 16), dtype=i32, device=dev)
-        self.s_a = torch.empty(TB, dtype=f32, device=dev)
-        self.s_pq = torch.empty(TB, dtype=f32, device=dev)
-        logger.info("MGK MLP op v2 ready (dot4_b bridge)")
+        f16, i8 = torch.float16, torch.int8
+        self.aq = torch.empty(TB, HID, dtype=i8, device=dev)
+        self.asc = torch.empty(TB, dtype=f16, device=dev)
+        self.gu16 = torch.empty(TB, MGU, dtype=f16, device=dev)
+        self.pq = torch.empty(TB, MG, dtype=i8, device=dev)
+        self.psc = torch.empty(TB, dtype=f16, device=dev)
+        self.y16 = torch.empty(TB, HID, dtype=f16, device=dev)
+        import ctypes as _ct
+        if not hasattr(self.lib, "mgk_mlp_launch_glue"):
+            raise RuntimeError("libmgk_serve.so lacks mgk_mlp_launch_glue (rebuild needed)")
+        self.lib.mgk_mlp_launch_glue.restype = _ct.c_int
+        self.lib.mgk_mlp_launch_glue.argtypes = [_ct.c_void_p] * 12
+        logger.info("MGK MLP op glue ready (stock dot4 GEMVs + fused silu/quant glue)")
 
     def enabled(self, x: torch.Tensor) -> bool:
         return (
@@ -131,22 +129,19 @@ class MGKMlpOp:
         _cs = torch.cuda.current_stream()
         stream = _cs.cuda_stream
         _pi = self._prof.tick(_cs) if getattr(self, "_prof", None) else None
-        self.tmp8.copy_(x, non_blocking=True)  # fp16 -> fp32 into the kernel's quant input
-        e = self.lib.mgk_mlp_launch(
-            self.tmp8.data_ptr(), None, self.tmp8.data_ptr(),
-            self.xq.data_ptr(),
-            self.wgu.data_ptr(), self.wgu_z.data_ptr(), self.wgu_s.data_ptr(),
-            self.wdn.data_ptr(), self.wdn_z.data_ptr(), self.wdn_s.data_ptr(),
-            self.gu8.data_ptr(), self.y8.data_ptr(), self.pq8.data_ptr(),
-            self.xs16.data_ptr(), self.xsp16.data_ptr(),
-            self.s_a.data_ptr(), self.s_pq.data_ptr(),
+        e = self.lib.mgk_mlp_launch_glue(
+            x.data_ptr(),
+            self.wgu.data_ptr(), self.wgu_s.data_ptr(),
+            self.wdn.data_ptr(), self.wdn_s.data_ptr(),
+            self.aq.data_ptr(), self.asc.data_ptr(), self.gu16.data_ptr(),
+            self.pq.data_ptr(), self.psc.data_ptr(), self.y16.data_ptr(),
             stream,
         )
         if e != 0:
-            raise RuntimeError(f"mgk_mlp_launch failed: {e}")
+            raise RuntimeError(f"mgk_mlp_launch_glue failed: {e}")
         if _pi is not None:
             self._prof.tock(_pi, _cs)
-        return self.y8
+        return self.y16
 
 
 _REG: dict = {}
