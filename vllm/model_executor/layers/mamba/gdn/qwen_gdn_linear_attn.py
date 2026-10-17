@@ -1502,25 +1502,25 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
 
         # 2.1: Process the multi-query part
         if spec_sequence_masks is not None:
-            core_attn_out_spec, last_recurrent_state = (
-                fused_sigmoid_gating_delta_rule_update(
-                    A_log=self.A_log,
-                    a=a_spec,
-                    b=b_spec,
-                    dt_bias=self.dt_bias,
-                    q=query_spec,
-                    k=key_spec,
-                    v=value_spec,
-                    initial_state=ssm_state,
-                    inplace_final_state=True,
-                    cu_seqlens=spec_query_start_loc[  # type: ignore[index]
-                        : attn_metadata.num_spec_decodes
-                        + 1  # type: ignore[attr-defined]
-                    ],
-                    ssm_state_indices=spec_state_indices_tensor,
-                    num_accepted_tokens=num_accepted_tokens,
-                    use_qk_l2norm_in_kernel=True,
-                )
+            # gfx906 megakernel GDN spec port: unconditional registered-op call; the
+            # gate (VLLM_GFX906_MGK_GDN) lives inside, fallback = the FLA Triton kernel.
+            from vllm.gfx906_mgk import gdn_spec_op as _gs  # noqa: F401
+            core_attn_out_spec, last_recurrent_state = torch.ops.vllm.mgk_gdn_spec(
+                self.A_log,
+                a_spec,
+                b_spec,
+                self.dt_bias,
+                query_spec,
+                key_spec,
+                value_spec,
+                ssm_state,
+                spec_query_start_loc[  # type: ignore[index]
+                    : attn_metadata.num_spec_decodes
+                    + 1  # type: ignore[attr-defined]
+                ],
+                spec_state_indices_tensor,
+                num_accepted_tokens,
+                float(self.head_k_dim**-0.5),
             )
         else:
             core_attn_out_spec, last_recurrent_state = None, None
@@ -1731,17 +1731,19 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             validate_data=False,
         )
         out_buf = core_attn_out[:num_actual_tokens].unsqueeze(1)
-        fused_recurrent_gated_delta_rule_packed_decode(
-            mixed_qkv=mixed_qkv_non_spec,
-            a=a,
-            b=b,
-            A_log=self.A_log,
-            dt_bias=self.dt_bias,
-            scale=self.head_k_dim**-0.5,
-            initial_state=ssm_state,
-            out=out_buf,
-            ssm_state_indices=non_spec_state_indices_tensor[:num_actual_tokens],  # type: ignore[index]
-            use_qk_l2norm_in_kernel=True,
+        # gfx906 megakernel GDN port: unconditional registered-op call; the env gate
+        # (VLLM_GFX906_MGK_GDN) lives inside the body, fallback = the FLA Triton kernel.
+        from vllm.gfx906_mgk import gdn_dec_op as _gd
+        torch.ops.vllm.mgk_gdn_decode(
+            mixed_qkv_non_spec,
+            a,
+            b,
+            self.A_log,
+            self.dt_bias,
+            ssm_state,
+            out_buf,
+            non_spec_state_indices_tensor[:num_actual_tokens],  # type: ignore[index]
+            float(self.head_k_dim**-0.5),
         )
         return
 

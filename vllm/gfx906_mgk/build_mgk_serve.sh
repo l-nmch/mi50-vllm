@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p kernels
 hipcc -O3 --offload-arch=gfx906 -fPIC -shared \
-    mgk_serve.cpp mgk_mlp_serve_ext.cpp kernels/mgk_mlp_kernel.hip \
+    mgk_serve.cpp mgk_mlp_serve_ext.cpp mgk_mlp_glue.cpp mgk_gdn_dec_ext.cpp mgk_gdn_spec_ext.cpp kernels/mgk_mlp_kernel.hip kernels/mgk_gdn_dec.hip kernels/mgk_gdn_spec.hip \
     -o libmgk_serve.so
 echo "built: $(pwd)/libmgk_serve.so"
 nm -D libmgk_serve.so | grep -E "mgk_serve|mgk_mlp" || true
