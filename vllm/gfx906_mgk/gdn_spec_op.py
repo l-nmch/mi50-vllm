@@ -38,7 +38,7 @@ def _lib():
         return None
     lib.mgk_gdn_spec_launch.restype = ctypes.c_int
     lib.mgk_gdn_spec_launch.argtypes = (
-        [ctypes.c_void_p] * 12 + [ctypes.c_int] * 5 + [ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        [ctypes.c_void_p] * 12 + [ctypes.c_int] * 5 + [ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
     )
     _LIB = lib
     return lib
@@ -64,6 +64,18 @@ def _impl(A_log: torch.Tensor, a: torch.Tensor, b: torch.Tensor, dt_bias: torch.
           cu_seqlens: torch.Tensor, ssm_state_indices: torch.Tensor,
           num_accepted_tokens: torch.Tensor, scale: float) -> tuple[torch.Tensor, torch.Tensor]:
     lib = _lib()
+    if not getattr(_impl, "_diag0", False):
+        _impl._diag0 = True
+        try:
+            logger.info(
+                "MGK GDN spec raw: q=%s%s k=%s v=%s a=%s b=%s st=%s/%s cs=%s idx=%s nacc=%s lib=%s",
+                tuple(q.shape), tuple(q.stride()), tuple(k.stride()), tuple(v.stride()),
+                tuple(a.stride()), tuple(b.stride()), tuple(initial_state.shape),
+                tuple(initial_state.stride()), initial_state.is_contiguous(),
+                tuple(ssm_state_indices.shape), tuple(num_accepted_tokens.shape), lib is not None,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("MGK GDN spec raw log failed: %s", e)
     if q.dim() == 3 and v.dim() == 3:
         q, k, v = q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0)
     ok = (
@@ -72,7 +84,9 @@ def _impl(A_log: torch.Tensor, a: torch.Tensor, b: torch.Tensor, dt_bias: torch.
         and initial_state.dtype == torch.float32
         and q.dim() == 4 and v.dim() == 4 and q.shape[0] == 1
         and q.is_contiguous() and k.is_contiguous() and v.is_contiguous()
-        and initial_state.is_contiguous()
+        and initial_state.stride(1) == initial_state.shape[2] * initial_state.shape[3]
+        and initial_state.stride(2) == initial_state.shape[3]
+        and initial_state.stride(3) == 1
     )
     if ok:
         T = int(q.shape[1]); H = int(q.shape[2]); K = int(q.shape[3])
@@ -107,11 +121,14 @@ def _impl(A_log: torch.Tensor, a: torch.Tensor, b: torch.Tensor, dt_bias: torch.
                 q.data_ptr(), k.data_ptr(), v.data_ptr(), a.data_ptr(), b.data_ptr(),
                 A_log.data_ptr(), dt_bias.data_ptr(), initial_state.data_ptr(), out.data_ptr(),
                 cu_i.data_ptr(), idx_i.data_ptr(), nacc_i.data_ptr(),
-                T, H, HV, K, V, float(scale), width, N,
+                T, H, HV, K, V, float(scale), width, N, int(initial_state.stride(0)),
                 ctypes.c_void_p(torch.cuda.current_stream().cuda_stream),
             )
             if rc != 0:
                 raise RuntimeError(f"mgk_gdn_spec_launch failed rc={rc}")
+            _impl._n = getattr(_impl, "_n", 0) + 1
+            if _impl._n % 2000 == 0:
+                logger.info("MGK GDN spec calls=%d", _impl._n)
             if _dbg:
                 _impl._cmp = getattr(_impl, "_cmp", 0) + 1
                 try:
