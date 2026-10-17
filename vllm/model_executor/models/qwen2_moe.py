@@ -115,12 +115,14 @@ class Qwen2MoeMLP(nn.Module):
         self.expert_gate = expert_gate
 
     def forward(self, x):
-        # --- gfx906 megakernel port (rail stage 2b): gated decode path ---
-        # Dispatch goes through a REGISTERED CUSTOM OP (opaque to the compiler;
-        # the shape branch runs at execution/capture time). A python-if here
-        # would constant-fold at trace time — the fork dot4 dispatch law.
-        if (self.expert_gate is None
-                and os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1"):
+        # --- gfx906 megakernel port (rail stage 2b): decode path ---
+        # The op call is UNCONDITIONAL in the traced code: the env gate lives
+        # inside the op body at runtime. Reason: the compile cache is shared
+        # across arms -- a gate in the traced code bakes an op call into the
+        # cached graph, and a gate-off arm would replay it against an empty
+        # registry (KeyError). Unconditional call => both arms trace the SAME
+        # graph; only the op body differs (fused vs stock fallback).
+        if self.expert_gate is None:
             from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
             return torch.ops.vllm.mgk_mlp_forward(x, _mgk_mlp_op.get_id(self))
         # --- stock path (unchanged) ---

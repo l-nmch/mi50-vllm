@@ -99,20 +99,24 @@ class BaseModelLoader(ABC):
                 except Exception as _e:
                     logger.warning("pretime activation failed: %s", _e)
 
-            # --- gfx906 megakernel port: build MLP ops post-load (gate-gated) ---
-            # _dot4_b/_dot4_bs exist now; building pre-compile/pre-capture is load-bearing.
-            if os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1":
-                try:
-                    from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
-                    _n = 0
-                    for _m in model.modules():
-                        if type(_m).__name__ == "Qwen2MoeMLP" and _m.expert_gate is None:
-                            _oid = _mgk_mlp_op.get_id(_m)
-                            if _mgk_mlp_op._REG[_oid][1] is not None:
-                                _n += 1
-                    logger.info("MGK MLP ops pre-built (post-load): %d layers", _n)
-                except Exception as _e:
-                    logger.warning("MGK warmup failed: %s", _e)
+            # --- gfx906 megakernel port: register MLP ids post-load (ALWAYS) ---
+            # The op call is unconditional in the traced code, so the registry must
+            # be populated in BOTH arms (gate on/off) before compile/capture; the
+            # op itself is built only when the gate is enabled (get_id handles it).
+            # This also keeps the shared compile cache safe across arms.
+            try:
+                from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
+                _n = 0
+                _total = 0
+                for _m in model.modules():
+                    if type(_m).__name__ == "Qwen2MoeMLP" and _m.expert_gate is None:
+                        _oid = _mgk_mlp_op.get_id(_m)
+                        _total += 1
+                        if _mgk_mlp_op._REG[_oid][1] is not None:
+                            _n += 1
+                logger.info("MGK MLP ids registered (post-load): %d modules, %d ops built", _total, _n)
+            except Exception as _e:
+                logger.warning("MGK registration failed: %s", _e)
 
         return model.eval()
 
