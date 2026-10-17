@@ -122,7 +122,7 @@ class Qwen2MoeMLP(nn.Module):
         if (self.expert_gate is None
                 and os.environ.get("VLLM_GFX906_MGK_MLP", "0") == "1"):
             from vllm.gfx906_mgk import mlp_op as _mgk_mlp_op
-            return torch.ops.gfx906_mgk.mlp_forward(x, _mgk_mlp_op.get_id(self))
+            return torch.ops.vllm.mgk_mlp_forward(x, _mgk_mlp_op.get_id(self))
         # --- stock path (unchanged) ---
         gate_up, _ = self.gate_up_proj(x)
         out = self.act_fn(gate_up)

@@ -169,11 +169,7 @@ def get_id(mlp_module) -> int:
     return oid
 
 
-from torch.library import custom_op  # noqa: E402
-
-
-@custom_op("gfx906_mgk::mlp_forward", mutates_args=())
-def mlp_forward(x: torch.Tensor, op_id: int) -> torch.Tensor:
+def _mlp_forward_impl(x: torch.Tensor, op_id: int) -> torch.Tensor:
     mod, op = _REG[op_id]
     if op is not None and op.enabled(x):
         out = op.run(x)
@@ -190,6 +186,18 @@ def mlp_forward(x: torch.Tensor, op_id: int) -> torch.Tensor:
     return y
 
 
-@mlp_forward.register_fake
-def _(x: torch.Tensor, op_id: int) -> torch.Tensor:
+def _mlp_forward_fake(x: torch.Tensor, op_id: int) -> torch.Tensor:
     return torch.empty_like(x)
+
+
+# Light registration: torch.library.custom_op carries heavyweight dispatch
+# overhead (the vLLM docstring for direct_register_custom_op calls it
+# "significant"). Register into the vLLM library with the CUDA dispatch key so
+# calls ride the native path (and the captured graph) instead of the
+# python-funclet machinery.
+from vllm.utils.torch_utils import direct_register_custom_op  # noqa: E402
+
+direct_register_custom_op(
+    "mgk_mlp_forward", _mlp_forward_impl,
+    mutates_args=[], fake_impl=_mlp_forward_fake,
+)
