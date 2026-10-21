@@ -771,6 +771,27 @@ def resolve_kv_cache_block_sizes(
 
     logger.info("kv cache group sizes %s", group_block_sizes)
     logger.info("kv lcm block sizes %s", scheduler_block_size)
+    logger.info(
+        "kv cache group pages %s",
+        [g.kv_cache_spec.page_size_bytes for g in groups],
+    )
+
+    for _gi, _g in enumerate(groups):
+        _pages = [_get_per_layer_spec(_g, _n).page_size_bytes for _n in _g.layer_names]
+        logger.info(
+            "KVPROBE group %d: layers=%d page_bytes=%d per_layer=%s total_block_bytes=%d",
+            _gi, len(_g.layer_names), _g.kv_cache_spec.page_size_bytes, _pages, sum(_pages),
+        )
+
+    logger.info(
+        "kv cache group cells %s",
+        [
+            getattr(g.kv_cache_spec, "state_content_bytes", None)
+            if isinstance(g.kv_cache_spec, AttentionSpec)
+            else None
+            for g in groups
+        ],
+    )
 
     # Block hashes are only consumed by prefix caching and KV connectors
     # (P/D, offloading); when neither is active, keep hash_block_size equal
@@ -1555,10 +1576,28 @@ def _get_kv_cache_groups_uniform_page_size(
     # is the minimum number of layers among all attention types. Need a better
     # strategy if we want to support more complex patterns (e.g., 20 full + 30
     # sw, where the group size should be 10).
-    min_num_layers = min([len(layers) for layers in layer_buckets])
-    group_size = min_num_layers
-    max_num_layers = max([len(layers) for layers in layer_buckets])
-    if max_num_layers < min_num_layers * 1.5:
+    _sizes = [len(layers) for layers in layer_buckets]
+    _cands = []
+    for _g in range(1, max(_sizes) + 1):
+        _padded = sum(((n + _g - 1) // _g) * _g for n in _sizes)
+        _ngroups = sum((n + _g - 1) // _g for n in _sizes)
+        _cands.append((_padded, _ngroups, -_g, _g))
+    _cands.sort()
+    _best_padded = _cands[0][0]
+    # Accept at most one extra padded slot to cut the group count sharply: every
+    # group is a separate block pool, so 35 groups of 2 beats 69 groups of 1 when
+    # the slot cost is a single layer. Ties prefer the larger group size.
+    _tol = max(1, _best_padded // 100)
+    _within = [c for c in _cands if c[0] <= _best_padded + _tol]
+    _within.sort(key=lambda c: (c[1], c[0], c[2]))
+    group_size = _within[0][3]
+    logger.info(
+        "kv cache group_size chosen %d (buckets %s -> padded slots %d, groups %d)",
+        group_size, _sizes, _within[0][0], _within[0][1],
+    )
+    min_num_layers = min(_sizes)
+    max_num_layers = max(_sizes)
+    if False:
         # If the number of layers is not much larger than the minimum number of
         # layers, use the maximum number of layers as the group size to avoid
         # too many padding layers. A typical example is gpt-oss-20b + eagle,
