@@ -416,7 +416,31 @@ class Gfx906FABackend(AttentionBackend):
                 f"block={spec.block_size} hkv={spec.num_kv_heads}",
                 flush=True,
             )
+        packed = _os.environ.get("GFX906_FA_PACKED_KV", "1") == "1"
         padded = _padded_head_size(spec.head_size)
+        if packed:
+            # Option A cell: K q8 row ((D/32)*34 B) immediately followed by the
+            # V fp16 row (D*2 B), packed back-to-back with no dead tail. The
+            # allocator sizes the page from this field; the impl slices the
+            # same bytes. dtype stays fp16 so every other consumer keeps its
+            # dtype assumptions (the content axis is simply 784 B = 392 fp16).
+            if padded is not None and padded != spec.head_size:
+                raise NotImplementedError(
+                    "GFX906_FA_PACKED_KV does not support head-dim padding yet "
+                    f"(head_size={spec.head_size}, padded={padded})"
+                )
+            k_row = (spec.head_size // 32) * 34
+            v_row = spec.head_size_v * 2
+            out = dataclasses.replace(spec, state_content_bytes=k_row + v_row)
+            if _os.environ.get("GFX906_FA_DEBUG_SHAPES"):
+                print(
+                    f"[packed-spec] type={type(spec).__name__} "
+                    f"head={spec.head_size}/{spec.head_size_v} "
+                    f"hkv={spec.num_kv_heads} block={spec.block_size} "
+                    f"content={k_row}+{v_row} page={out.page_size_bytes}",
+                    flush=True,
+                )
+            return out
         if padded is None or padded == spec.head_size:
             return spec
         # BOTH halves: the 0.29 fused row is K||V, so its width is head_size +
@@ -689,6 +713,7 @@ class Gfx906FAImpl(AttentionImpl):
         self.scale = float(scale)
         self.num_kv_heads = num_kv_heads
         self.kv_cache_dtype = kv_cache_dtype
+        self._packed_kv = _os.environ.get("GFX906_FA_PACKED_KV", "1") == "1"
         self.attn_type = attn_type
         self.kv_sharing_target_layer_name = kv_sharing_target_layer_name
         self.num_queries_per_kv = num_heads // num_kv_heads
@@ -710,6 +735,13 @@ class Gfx906FAImpl(AttentionImpl):
         # the alias must be re-derived.
         self._k_cache_q8_src: torch.Tensor | None = None
         self._legacy = _resolve_legacy_mode()
+        # INT8-KV V side (planar q8_0 in the V half, same layout as K).
+        # OFF by default; GFX906_FA_INT8_KV_V=1 enables.
+        self._int8_kv_v: bool = (
+            _os.environ.get("GFX906_FA_INT8_KV_V", "0") == "1"
+            and not self._legacy
+        )
+        self._v_cache_q8: torch.Tensor | None = None
 
         # ------------------------------------------------------------------
         # q_pad buffers for forward_paged are CLASS-level (see the
@@ -728,6 +760,44 @@ class Gfx906FAImpl(AttentionImpl):
     # KV cache write (separate step, as in the Triton backend with
     # forward_includes_kv_cache_update=False)
     # ------------------------------------------------------------------
+    def _packed_kv_views(
+        self, kv_cache: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Split a packed Option-A cell into K q8 and V fp16 views.
+
+        Cell: [K q8 row | V fp16 row] per (block, token, head). The allocator
+        stores the page as one fp16 content axis of (k_bytes + v_bytes) // 2
+        elements, so the byte view is the real layout.
+        """
+        raw = kv_cache.view(torch.uint8)
+        k_bytes = (self.padded_head_size // 32) * 34
+        v_bytes = self.padded_head_size * 2
+        if raw.shape[-1] != k_bytes + v_bytes:
+            raise RuntimeError(
+                f"packed KV cell mismatch: content={raw.shape[-1]} B, "
+                f"expected {k_bytes} (K q8) + {v_bytes} (V fp16) B"
+            )
+        key_cache = raw[..., :k_bytes].transpose(1, 2)
+        value_cache = raw[..., k_bytes:].view(torch.float16).transpose(1, 2)
+        return key_cache, value_cache
+
+    def _ensure_v_q8_sidebuffer(self, value_cache: torch.Tensor) -> None:
+        """Derive the planar q8_0 V view from the fp16 V half (INT8-KV V).
+
+        Same aliasing rule as the K side-buffer: (D/32)*34 bytes per row fit
+        inside the fp16 row; the uint8 slice is stride-parameterized and the
+        store kernel parameterized for it. No zero-fill (same invariant)."""
+        if self._v_cache_q8 is not None:
+            return
+        D = value_cache.shape[-1]
+        bytes_per_row = (D // 32) * 34
+        row_bytes = D * value_cache.element_size()
+        assert bytes_per_row <= row_bytes, (
+            f"Q8 V row ({bytes_per_row} B) must fit in the V row "
+            f"({row_bytes} B)"
+        )
+        self._v_cache_q8 = value_cache.view(torch.uint8)[:, :, :, :bytes_per_row]
+
     def _ensure_q8_sidebuffer(self, key_cache: torch.Tensor) -> None:
         """Keep the Q8 side view aliased to the live fp16 K cache.
 
@@ -1256,6 +1326,32 @@ class Gfx906FAImpl(AttentionImpl):
         kv_cache: torch.Tensor,
         slot_mapping: torch.Tensor,
     ):
+        if self._packed_kv:
+            if self._legacy:
+                raise NotImplementedError(
+                    "GFX906_FA_PACKED_KV requires the q8 K cache (LEGACY=0)"
+                )
+            key_cache, value_cache = self._packed_kv_views(kv_cache)
+            # No fp16 K write: the K cell is 272 B and the fp16 row would run
+            # into V. K goes straight to q8; V goes through its own writer.
+            self._k_cache_q8 = key_cache
+            self._k_cache_q8_src = key_cache
+            from vllm import _gfx906_fa_C as gfx906_fa
+
+            if slot_mapping.dtype != torch.int64:
+                slot_mapping = slot_mapping.to(torch.int64)
+            gfx906_fa.reshape_and_cache_q8(
+                key.contiguous() if not key.is_contiguous() else key,
+                slot_mapping,
+                self._k_cache_q8,
+            )
+            from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
+                triton_reshape_and_cache_v_only,
+            )
+
+            triton_reshape_and_cache_v_only(value, value_cache, slot_mapping)
+            return
+
         # 0.29 KV-cache layout standardisation (#51718): the cache is a single
         # tensor with a fused content axis, [B, H, N, 2*D] per layer, so K/V
         # are the two halves of the last axis (not a separate axis-1 pair).
@@ -1304,6 +1400,35 @@ class Gfx906FAImpl(AttentionImpl):
                 slot_mapping,
                 self._k_cache_q8,
             )
+            if self._int8_kv_v:
+                self._ensure_v_q8_sidebuffer(value_cache)
+                gfx906_fa.reshape_and_cache_q8(
+                    value.contiguous() if not value.is_contiguous() else value,
+                    slot_mapping,
+                    self._v_cache_q8,
+                )
+                if _os.environ.get("GFX906_FA_INT8_KV_V_DEBUG") and not getattr(self, "_v8_dbg_done", False):
+                    self._v8_dbg_done = True
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "INT8KV-V-DEBUG value.shape=%s value.stride=%s contig=%s slot0=%s",
+                        tuple(value.shape), tuple(value.stride()), value.is_contiguous(),
+                        slot_mapping[:4].tolist())
+                    s0 = int(slot_mapping[0].item())
+                    nb, bs = self._v_cache_q8.shape[0], self._v_cache_q8.shape[1]
+                    row = self._v_cache_q8[s0 // bs, s0 % bs, 0]
+                    q = row[: value.shape[-1]].view(torch.int8).float()
+                    sc = row[value.shape[-1]:].view(torch.float16).float()
+                    D = value.shape[-1]
+                    deq = (q.view(D // 32, 32) * sc.view(D // 32, 1)).view(D)
+                    src = value[0, 0, :].float()
+                    rel = ((deq - src).norm() / (src.norm() + 1e-9)).item()
+                    logging.getLogger(__name__).warning(
+                        "INT8KV-V-DEQ rel=%.4f src[:4]=%s deq[:4]=%s scales[:4]=%s",
+                        round(rel, 4),
+                        [round(x, 4) for x in src[:4].tolist()],
+                        [round(x, 4) for x in deq[:4].tolist()],
+                        [round(x, 5) for x in sc[:4].tolist()])
 
     def fused_rope_kvcache_supported(self):
         return False
@@ -1336,11 +1461,17 @@ class Gfx906FAImpl(AttentionImpl):
 
         num_actual_tokens = attn_metadata.num_actual_tokens
 
-        # Split the fused content axis: (B, H, N, 2*D) → (K, V) each
-        # [num_blocks, block_size, Hkv, D] (0.29 layout standardisation).
-        key_cache, value_cache = kv_cache.transpose(1, 2).split(
-            self.padded_head_size, dim=-1
-        )
+        # Split the fused content axis into (K, V), each
+        # [num_blocks, block_size, Hkv, D]. Packed mode splits unequal byte
+        # regions (K q8 272 B, V fp16 512 B); the 0.29 layout splits equal
+        # fp16 halves.
+        if self._packed_kv:
+            key_cache, value_cache = self._packed_kv_views(kv_cache)
+            self._k_cache_q8 = key_cache
+        else:
+            key_cache, value_cache = kv_cache.transpose(1, 2).split(
+                self.padded_head_size, dim=-1
+            )
         if _os.environ.get("GFX906_FA_DEBUG_SHAPES") and _DEBUG_SHAPES[0] < 3:
             _DEBUG_SHAPES[0] += 1
             print(
@@ -1398,6 +1529,10 @@ class Gfx906FAImpl(AttentionImpl):
             max_seqlen_k=attn_metadata.max_seq_len,
             scale=self.scale,
             key_cache_q8=self._k_cache_q8 if not self._legacy else None,
+            # V-q8 is a dead end (2026-10-20 microbench) and older image
+            # builds' forward_paged lacks the kwarg; only pass it when the
+            # experiment is explicitly enabled.
+            **({"value_cache_q8": self._v_cache_q8} if self._int8_kv_v else {}),
             q_pad_buf=self._q_pad_buf,
             q_pad_decode_buf=self._q_pad_decode_buf,
             k_gather_buf=k_gather_buf,
