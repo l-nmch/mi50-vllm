@@ -771,6 +771,15 @@ def resolve_kv_cache_block_sizes(
 
     logger.info("kv cache group sizes %s", group_block_sizes)
     logger.info("kv lcm block sizes %s", scheduler_block_size)
+
+    try:
+        from vllm.gfx906_policy import POLICY as _GFX_POL
+        from vllm.gfx906_policy import emit_boot_banner as _emit_gfx
+
+        if _GFX_POL is not None:
+            _emit_gfx(_GFX_POL, kv_block=scheduler_block_size)
+    except Exception:
+        pass
     logger.info(
         "kv cache group pages %s",
         [g.kv_cache_spec.page_size_bytes for g in groups],

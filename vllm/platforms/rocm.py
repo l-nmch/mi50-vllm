@@ -1246,6 +1246,28 @@ class RocmPlatform(Platform):
             )
             compilation_config.cudagraph_mode = CUDAGraphMode.PIECEWISE
 
+        # gfx906 fork: auto-resolve quant path + cudagraph policy
+        try:
+            import os as _os
+            from vllm.gfx906_policy import emit_boot_banner, resolve as _resolve_policy
+
+            _hf_q = getattr(
+                getattr(vllm_config.model_config, "hf_config", None),
+                "quantization_config",
+                None,
+            )
+            _pol = _resolve_policy(vllm_config, _hf_q)
+            _os.environ["VLLM_GFX906_BATCH_FOR_BANNER"] = str(
+                getattr(vllm_config, "max_num_batched_tokens", 0) or 0
+            )
+            if _pol.cudagraph:
+                compilation_config.cudagraph_mode = CUDAGraphMode.FULL_AND_PIECEWISE
+                if _pol.capture_sizes:
+                    compilation_config.cudagraph_capture_sizes = list(_pol.capture_sizes)
+            emit_boot_banner(_pol)
+        except Exception as _exc:  # never block boot on policy plumbing
+            logger.warning("gfx906 policy resolution skipped: %s", _exc)
+
         if parallel_config.worker_cls == "auto":
             parallel_config.worker_cls = "vllm.v1.worker.gpu_worker.Worker"
 
