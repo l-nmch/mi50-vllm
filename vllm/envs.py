@@ -624,6 +624,13 @@ def _resolve_rust_cli_path() -> str | None:
     return raw
 
 
+# gfx906 fork: these must exist before ANY module binds them into a constant.
+# exllama.py captures them at import; the model loader reads them when deciding
+# whether to build the dot4 layout. Setting them at platform-config time is too
+# late and produced a kernel/loader disagreement (gibberish output, 2026-10-22).
+os.environ.setdefault("VLLM_GFX906_DOT4", "col")
+os.environ.setdefault("VLLM_GFX906_SINGLE_LAYOUT", "1")
+
 environment_variables: dict[str, Callable[[], Any]] = {
     # ================== Installation Time Env Vars ==================
     # Target device of vLLM, supporting [cuda (by default),

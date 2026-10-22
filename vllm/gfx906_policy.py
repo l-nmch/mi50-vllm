@@ -161,11 +161,14 @@ def resolve(vllm_config=None, quant_config=None):
     cg = bool(cg_env and tp in (1, 2, 4))
     sizes = capture_ladder(seqs * (1 + nspec)) if cg else ()
 
-    # write-back so exllama.py's module constants agree with this decision
-    os.environ["VLLM_GFX906_DOT4"] = "col" if path.startswith("w8a8") else "0"
-    os.environ["VLLM_GFX906_SINGLE_LAYOUT"] = (
-        "1" if (path.startswith("w8a8") and residency == "single") else "0"
-    )
+    # No env rewriting here. vllm/envs.py sets the fork defaults at import time,
+    # which is the only point early enough for exllama.py's module constants and
+    # the model loader to agree. Rewriting here caused kernel/loader divergence.
+    if not path.startswith("w8a8") and os.environ.get("VLLM_GFX906_QUANT_PATH", "").strip().lower() != "stock":
+        raise RuntimeError(
+            "gfx906 fork serves W8A8 GPTQ GS128 only; refusing to run dot4 on "
+            f"{reason}. Set VLLM_GFX906_QUANT_PATH=stock to force the stock GEMM path."
+        )
 
     POLICY = Gfx906Policy(
         quant_path=path,
