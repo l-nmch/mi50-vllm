@@ -154,13 +154,11 @@ def resolve(vllm_config=None, quant_config=None):
     nspec = int(getattr(spec, "num_speculative_tokens", 0) or 0)
 
     cg_env = os.environ.get("VLLM_GFX906_CUDAGRAPH", "1").strip() == "1"
-    try:
-        import torch
-
-        arch = torch.cuda.get_device_properties(0).gcnArchName
-    except Exception:
-        arch = ""
-    cg = bool(cg_env and "gfx906" in arch and tp in (1, 2, 4))
+    # No torch.cuda here: this runs in the API-server process before the
+    # worker fork. Initialising the CUDA context in the parent poisons the
+    # children (they stall right after torch.compile). This fork is gfx906
+    # only, so the arch gate is the fork itself.
+    cg = bool(cg_env and tp in (1, 2, 4))
     sizes = capture_ladder(seqs * (1 + nspec)) if cg else ()
 
     # write-back so exllama.py's module constants agree with this decision
