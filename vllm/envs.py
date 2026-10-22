@@ -2209,7 +2209,7 @@ environment_variables: dict[str, Callable[[], Any]] = {
     ),
     # Flag to control the v2 model runner. If unset, use config defaults.
     "VLLM_USE_V2_MODEL_RUNNER": lambda: maybe_convert_bool(
-        os.getenv("VLLM_USE_V2_MODEL_RUNNER", None)
+        os.getenv("VLLM_USE_V2_MODEL_RUNNER", "1")
     ),
     # Log model inspection after loading.
     # If enabled, logs a transformers-style hierarchical view of the model
