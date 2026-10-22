@@ -144,7 +144,12 @@ def resolve(vllm_config=None, quant_config=None):
         residency = "dual"
 
     tp = int(getattr(vllm_config, "tensor_parallel_size", 1) or 1)
-    seqs = int(getattr(vllm_config, "max_num_seqs", 16) or 16)
+    _sched = getattr(vllm_config, "scheduler_config", None)
+    seqs = int(
+        getattr(_sched, "max_num_seqs", 0)
+        or getattr(vllm_config, "max_num_seqs", 0)
+        or 16
+    )
     spec = getattr(vllm_config, "speculative_config", None)
     nspec = int(getattr(spec, "num_speculative_tokens", 0) or 0)
 

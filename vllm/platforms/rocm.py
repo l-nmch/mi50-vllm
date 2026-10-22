@@ -1257,8 +1257,11 @@ class RocmPlatform(Platform):
                 None,
             )
             _pol = _resolve_policy(vllm_config, _hf_q)
+            _sched = getattr(vllm_config, "scheduler_config", None)
             _os.environ["VLLM_GFX906_BATCH_FOR_BANNER"] = str(
-                getattr(vllm_config, "max_num_batched_tokens", 0) or 0
+                getattr(_sched, "max_num_batched_tokens", 0)
+                or getattr(vllm_config, "max_num_batched_tokens", 0)
+                or 0
             )
             if _pol.cudagraph:
                 compilation_config.cudagraph_mode = CUDAGraphMode.FULL_AND_PIECEWISE
