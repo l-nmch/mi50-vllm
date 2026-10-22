@@ -1267,6 +1267,7 @@ class RocmPlatform(Platform):
                 compilation_config.cudagraph_mode = CUDAGraphMode.FULL_AND_PIECEWISE
                 if _pol.capture_sizes:
                     compilation_config.cudagraph_capture_sizes = list(_pol.capture_sizes)
+                    compilation_config.max_cudagraph_capture_size = max(_pol.capture_sizes)
             emit_boot_banner(_pol)
         except Exception as _exc:  # never block boot on policy plumbing
             logger.warning("gfx906 policy resolution skipped: %s", _exc)
