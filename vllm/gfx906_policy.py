@@ -143,7 +143,7 @@ def resolve(vllm_config=None, quant_config=None):
     if os.environ.get("VLLM_GFX906_SINGLE_LAYOUT", "").strip() == "0":
         residency = "dual"
 
-    tp = int(getattr(vllm_config, "tensor_parallel_size", 1) or 1)
+    tp = int(getattr(getattr(vllm_config, "parallel_config", None), "tensor_parallel_size", 1) or 1)
     _sched = getattr(vllm_config, "scheduler_config", None)
     seqs = int(
         getattr(_sched, "max_num_seqs", 0)
