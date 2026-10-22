@@ -43,10 +43,10 @@ else:
 # convention). _DOT4_DISPATCH / _SINGLE_LAYOUT are module constants => the
 # traced branch folds exactly like upstream's shape specialization.
 # ---------------------------------------------------------------------------
-_dot4_mode = os.getenv("VLLM_GFX906_DOT4", "col").strip().lower()  # 0|col|pg
+_dot4_mode = os.getenv("VLLM_GFX906_DOT4", "0").strip().lower()  # 0|col|pg
 DOT4_MIN_M = int(os.getenv("VLLM_GFX906_DOT4_MIN_M", "256"))
 DOT4_TILE = os.getenv("VLLM_GFX906_DOT4_TILE", "44")
-_SINGLE_LAYOUT = os.getenv("VLLM_GFX906_SINGLE_LAYOUT", "1") == "1"
+_SINGLE_LAYOUT = os.getenv("VLLM_GFX906_SINGLE_LAYOUT", "0") == "1"
 DOT4_GEMV_MAX_M = int(os.getenv("VLLM_GFX906_DOT4_GEMV_MAX_M", "8"))
 _dot4_lib = None
 
