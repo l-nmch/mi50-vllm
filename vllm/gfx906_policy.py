@@ -124,6 +124,9 @@ def resolve(vllm_config=None, quant_config=None):
         path = env_path
         optimal = path.startswith("w8a8")
         reason = f"explicit VLLM_GFX906_QUANT_PATH={path}"
+    elif method in W8A8_METHODS and bits == 4 and group == 128:
+        path, optimal = "w4a8_col", True
+        reason = f"{method} b{bits} g{group} (w4a8 lanecol)"
     elif method in W8A8_METHODS and bits == 8 and group == 128:
         path, optimal = "w8a8_col", True
         reason = f"{method} b{bits} g{group}"
@@ -134,7 +137,7 @@ def resolve(vllm_config=None, quant_config=None):
     residency = os.environ.get("VLLM_GFX906_WEIGHT_RESIDENCY", "single").strip().lower()
     if residency not in ("single", "dual"):
         residency = "single"
-    if not path.startswith("w8a8"):
+    if not (path.startswith("w8a8") or path.startswith("w4a8")):
         residency = "single"
 
     # legacy switch compatibility: an explicit =0 must still be able to disable
