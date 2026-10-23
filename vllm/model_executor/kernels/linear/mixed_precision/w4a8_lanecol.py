@@ -161,7 +161,15 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
         if w_s.dim() == 2 and w_s.shape[0] != ng and w_s.shape[1] == ng:
             w_s = w_s.t()
         ws = w_s.reshape(ng, -1).to(torch.float16).contiguous()
-        tile = w_q.contiguous().view(torch.uint8)  # [K/32][N][4] u8 byte-exact
+        # int4 packs 8 nibbles per int32 -> K/8 words per row. The kernel wants
+        # [K/32 chunks][N][16 B] (4 words per column contiguous): regroup the
+        # word-major bytes into chunk-major before use.
+        w8 = w_q.contiguous().view(torch.uint8)      # [K/8][N][4B]
+        tile = (
+            w8.reshape(w_q.shape[0] // 4, 4, w_q.shape[1], 4)
+            .permute(0, 2, 1, 3)
+            .contiguous()
+        )                                             # [K/32][N][4][4B]
 
         # ---- 2. exllama prep for the inherited M>8 fallback (its own layout)
         super().process_weights_after_loading(layer)
