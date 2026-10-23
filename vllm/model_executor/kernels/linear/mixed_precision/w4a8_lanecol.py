@@ -64,6 +64,18 @@ def _load_libs():
     return _w4a8_lib, _actq_lib
 
 
+_skip_rsg = {}
+
+
+def _skip_prep_zeros(device, m, ng):
+    key = (str(device), m, ng)
+    t = _skip_rsg.get(key)
+    if t is None:
+        t = torch.zeros(m, ng, dtype=torch.int32, device=device)
+        _skip_rsg[key] = t
+    return t
+
+
 def _act_quant(x: torch.Tensor):
     """x [M,K] f16 -> (aq [M,K] i8, asc [M] f16) — the proven prod kernel."""
     _, actq = _load_libs()
@@ -80,19 +92,50 @@ def _apply_body(
     b: torch.Tensor,
     bs1: torch.Tensor,
     ws: torch.Tensor,
+    gq: torch.Tensor,
+    gzp: torch.Tensor,
+    gs: torch.Tensor,
     bias: torch.Tensor | None,
     out: torch.Tensor,
 ) -> None:
     if x.device.type != "cuda":
         raise RuntimeError("vllm_w4a8::apply requires CUDA/HIP tensors")
-    lib, actq = _load_libs()
     m, k = x.shape
+    if os.getenv("VLLM_W4A8_STUB") == "1":
+        # ABLATION ONLY: removes the entire quant-linear (act_quant+prep+gemv)
+        # to measure its share of the token. Output is garbage.
+        out.zero_()
+        if bias is not None:
+            out.add_(bias.to(torch.float16))
+        return
+    # The M>8 fallback runs INSIDE this opaque op. A Python `if` on x.shape in
+    # apply_weights is evaluated ONCE at trace time (the first trace sees the
+    # 1632 prefill shape) and specialises EVERY cudagraph to the fallback --
+    # the decode GEMV then never runs in production (proven by the tracer:
+    # 0 gemv calls in cudagraph mode, 4000 in eager). Keep all branching here,
+    # where m is a concrete int at capture and replay time.
+    if b is None or m > W4A8_GEMV_MAX_M:
+        y = ops.gptq_gemm(
+            x.to(torch.float16) if x.dtype == torch.float32 else x,
+            gq, gzp, gs, True, True, 4,
+        )
+        out.copy_(y.to(out.dtype))
+        if bias is not None:
+            out.add_(bias.to(out.dtype))
+        return
+    lib, actq = _load_libs()
     ng = k >> 7
     aq, asc = _act_quant(x)
-    aqp = torch.empty_like(aq)
-    rsg = torch.empty(m, ng, dtype=torch.int32, device=x.device)
     stream = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
-    lib.w4a8_perm_rowsum(aq.data_ptr(), aqp.data_ptr(), rsg.data_ptr(), m, k, stream)
+    if os.getenv("VLLM_W4A8_SKIP_PREP") == "1":
+        # ABLATION ONLY (wrong results, valid timing): measures the cost of the
+        # perm+rowsum launches on the per-token critical path.
+        aqp = aq
+        rsg = _skip_prep_zeros(x.device, m, ng)
+    else:
+        aqp = torch.empty_like(aq)
+        rsg = torch.empty(m, ng, dtype=torch.int32, device=x.device)
+        lib.w4a8_perm_rowsum(aq.data_ptr(), aqp.data_ptr(), rsg.data_ptr(), m, k, stream)
     n = out.shape[-1]
     fn = getattr(lib, f"w4a8_gemv_{min(m, W4A8_GEMV_MAX_M)}")
     fn(
@@ -118,7 +161,7 @@ _w4a8_apply_op = torch.library.custom_op(
 
 
 @_w4a8_apply_op.register_fake
-def _w4a8_apply_fake(x, b, bs1, ws, bias, out):
+def _w4a8_apply_fake(x, b, bs1, ws, gq, gzp, gs, bias, out):
     return None
 
 
@@ -204,18 +247,15 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
         b = getattr(layer, "_w4a8_b", None)
         ws = getattr(layer, "_w4a8_ws", None)
         bs1 = getattr(layer, "_w4a8_bs1", None)
+        gq, gs_, gzp = self._get_weight_params(layer)   # exllama layouts (M>8)
 
-        if x_2d.shape[0] <= W4A8_GEMV_MAX_M and b is not None:
-            output = torch.empty(
-                x_2d.shape[0],
-                cfg.partition_weight_shape[1],
-                device=x.device,
-                dtype=torch.float16,
-            )
-            _w4a8_apply_op(x_2d, b, bs1, ws, bias, output)
-            if output.dtype != x.dtype:
-                output = output.to(x.dtype)
-            return output.reshape(out_shape)
-
-        # M > 8: inherited exllama traced path (unchanged stock behaviour)
-        return super().apply_weights(layer, x, bias)
+        output = torch.empty(
+            x_2d.shape[0],
+            cfg.partition_weight_shape[1],
+            device=x.device,
+            dtype=torch.float16,
+        )
+        _w4a8_apply_op(x_2d, b, bs1, ws, gq, gzp, gs_, bias, output)
+        if output.dtype != x.dtype:
+            output = output.to(x.dtype)
+        return output.reshape(out_shape)
