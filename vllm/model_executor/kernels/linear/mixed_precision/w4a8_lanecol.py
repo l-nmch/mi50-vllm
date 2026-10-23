@@ -188,19 +188,11 @@ class W4A8LanecolKernel(MPLinearKernel):
 
         ones = torch.ones(out_features, dtype=torch.float16, device=device)
 
-        replace_parameter(
-            layer,
-            "_w4a8_b",
-            replace_param(tiled, device),
-        )
-        replace_parameter(layer, "_w4a8_ws", replace_param(ws, device))
-        replace_parameter(layer, "_w4a8_bs1", replace_param(ones, device))
+        setattr(layer, "_w4a8_b", replace_param(tiled, device))
+        setattr(layer, "_w4a8_ws", replace_param(ws, device))
+        setattr(layer, "_w4a8_bs1", replace_param(ones, device))
         # packed zeros param for the fallback (exllama v2 zero-point format)
-        replace_parameter(
-            layer,
-            "_w4a8_qzeros",
-            replace_param(zeros, device),
-        )
+        setattr(layer, "_w4a8_qzeros", replace_param(zeros, device))
         setattr(layer, self.w_zp_name, replace_param(zeros, device))
         _ = c
 
