@@ -173,9 +173,7 @@ class W4A8LanecolKernel(MPLinearKernel):
 
         # tiled u4 B: the packed words per column ARE the stream order the
         # kernel wants (byte = word, nibble = k%8) — a pure view per column.
-        tiled = w_q.contiguous().to(torch.uint8).reshape(
-            w_q.shape[0], w_q.shape[1], 4
-        )  # [K/32][N][4] u8 = 16 B per (chunk, column)
+        tiled = w_q.contiguous().view(torch.uint8)  # [K/32][N][4] u8 bitcast = the tile
 
         ng = c.full_weight_shape[0] // c.group_size
         ws = w_s.reshape(ng, -1).to(torch.float16).contiguous()
