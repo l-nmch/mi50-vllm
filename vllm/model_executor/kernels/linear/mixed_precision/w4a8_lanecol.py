@@ -132,7 +132,7 @@ def _w4a8_apply_fake(x, b, asc_unused, ws, w_q, w_zp, w_s, bias, bits, out):
 
 
 class W4A8LanecolKernel(MPLinearKernel):
-    SUPPORTED_QUANT_TYPES = [scalar_types.uint4]
+    SUPPORTED_QUANT_TYPES = [scalar_types.uint4b8]
 
     @classmethod
     def get_min_capability(cls) -> int:
@@ -142,8 +142,8 @@ class W4A8LanecolKernel(MPLinearKernel):
     def can_implement(cls, c) -> tuple[bool, str | None]:
         if not on_gfx906():
             return False, "W4A8 lanecol is only enabled on gfx906"
-        if c.weight_type != scalar_types.uint4:
-            return False, "W4A8 lanecol requires uint4 weights"
+        if c.weight_type != scalar_types.uint4b8:
+            return False, "W4A8 lanecol requires uint4b8 (GPTQ offset-binary) weights"
         if c.zero_points:
             return False, "W4A8 lanecol requires symmetric quant (no zero points)"
         if c.group_size != 128:

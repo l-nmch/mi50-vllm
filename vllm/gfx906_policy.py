@@ -167,7 +167,8 @@ def resolve(vllm_config=None, quant_config=None):
     # No env rewriting here. vllm/envs.py sets the fork defaults at import time,
     # which is the only point early enough for exllama.py's module constants and
     # the model loader to agree. Rewriting here caused kernel/loader divergence.
-    if not path.startswith("w8a8") and os.environ.get("VLLM_GFX906_QUANT_PATH", "").strip().lower() != "stock":
+    if not (path.startswith("w8a8") or path.startswith("w4a8")) and \
+            os.environ.get("VLLM_GFX906_QUANT_PATH", "").strip().lower() != "stock":
         raise RuntimeError(
             "gfx906 fork serves W8A8 GPTQ GS128 only; refusing to run dot4 on "
             f"{reason}. Set VLLM_GFX906_QUANT_PATH=stock to force the stock GEMM path."
