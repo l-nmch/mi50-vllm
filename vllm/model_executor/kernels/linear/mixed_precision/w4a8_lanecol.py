@@ -65,6 +65,8 @@ def _load_libs():
         f.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int] * 2 + [ctypes.c_void_p]
         f = getattr(lib, "w4a8_act_quant_rsg")
         f.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_void_p]
+        f = getattr(lib, "w4a8_gemv_1_fq")
+        f.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 2 + [ctypes.c_void_p]
         _w4a8_lib = lib
     if _actq_lib is None:
         lib = ctypes.CDLL(ACTQUANT_LIB)
@@ -138,6 +140,14 @@ def _apply_body(
     ng = k >> 7
     stream = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
     rows = _gemv_tpl(m)   # padded template rows: kernel touches up to `rows`
+    if rows == 1 and os.getenv("VLLM_W4A8_FUSED1", "1") != "0":
+        # ONE launch: quantize the activation into LDS inside the GEMV (M=1).
+        # Removes the per-linear quant kernel and the AQ round-trip (~1.0 ms/token at C1).
+        lib.w4a8_gemv_1_fq(x.data_ptr(), b.data_ptr(), bs1.data_ptr(), ws.data_ptr(),
+                           out.data_ptr(), out.shape[-1], k, stream)
+        if bias is not None:
+            out.add_(bias.to(torch.float16))
+        return
     if os.getenv("VLLM_W4A8_SINGLE_LAYOUT", "1") != "0":
         # ONE launch on the per-token path: quantize + per-128-group rowsums.
         # The weight tile is pre-baked in kernel order, so there is no perm and
@@ -201,8 +211,11 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
         if c.group_size != 128:
             return False, "W4A8 lanecol requires group_size 128"
         k_in = c.partition_weight_shape[0]
-        if k_in % 256 != 0:
-            return False, "K must be a multiple of 256 for the W4A8 GEMV"
+        if k_in % 512 != 0:
+            # K % 512 is the real constraint: each wave must own whole 128-element
+            # groups, so nchunk = K/128 must be divisible by 4. K % 256 alone can
+            # leave no legal wave count and silently mis-compute.
+            return False, "K must be a multiple of 512 for the W4A8 GEMV"
         if c.partition_weight_shape[1] % 64 != 0:
             return False, "N must be a multiple of 64 for the W4A8 GEMV"
         return True, None
