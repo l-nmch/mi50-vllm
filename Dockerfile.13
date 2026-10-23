@@ -1,0 +1,6 @@
+FROM v31-dflash:1.2
+COPY vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py
+COPY vllm/model_executor/kernels/linear/__init__.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/__init__.py
+COPY vllm/gfx906_policy.py /usr/local/lib/python3.12/dist-packages/vllm/gfx906_policy.py
+COPY w4a8_lanecol.so /usr/local/lib/w4a8_lanecol.so
+LABEL org.opencontainers.image.version="1.3"

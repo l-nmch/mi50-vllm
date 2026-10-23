@@ -37,7 +37,16 @@ else:
 
 SERVE_LIB = os.getenv("VLLM_W4A8_LIB", "/usr/local/lib/w4a8_lanecol.so")
 ACTQUANT_LIB = os.getenv("VLLM_GFX906_DOT4_LIB", "/usr/local/lib/dot4_serve.so")
-W4A8_GEMV_MAX_M = 8
+W4A8_GEMV_MAX_M = 16
+# smallest instantiated template >= m (1,2,4,8,16)
+_GEMV_TPL = (1, 2, 4, 8, 16)
+
+
+def _gemv_tpl(m: int) -> int:
+    for t in _GEMV_TPL:
+        if m <= t:
+            return t
+    return 0
 
 _w4a8_lib = None
 _actq_lib = None
@@ -47,13 +56,15 @@ def _load_libs():
     global _w4a8_lib, _actq_lib
     if _w4a8_lib is None:
         lib = ctypes.CDLL(SERVE_LIB)
-        for mm in (1, 2, 4, 8):
+        for mm in (1, 2, 4, 8, 16):
             f = getattr(lib, f"w4a8_gemv_{mm}")
             f.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 2 + [
                 ctypes.c_void_p
             ]
         f = getattr(lib, "w4a8_perm_rowsum")
         f.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int] * 2 + [ctypes.c_void_p]
+        f = getattr(lib, "w4a8_act_quant_rsg")
+        f.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_void_p]
         _w4a8_lib = lib
     if _actq_lib is None:
         lib = ctypes.CDLL(ACTQUANT_LIB)
@@ -114,7 +125,7 @@ def _apply_body(
     # the decode GEMV then never runs in production (proven by the tracer:
     # 0 gemv calls in cudagraph mode, 4000 in eager). Keep all branching here,
     # where m is a concrete int at capture and replay time.
-    if b is None or m > W4A8_GEMV_MAX_M:
+    if b is None or m > W4A8_GEMV_MAX_M or os.getenv("VLLM_W4A8_FORCE_FALLBACK") == "1":
         y = ops.gptq_gemm(
             x.to(torch.float16) if x.dtype == torch.float32 else x,
             gq, gzp, gs, True, True, 4,
@@ -125,19 +136,24 @@ def _apply_body(
         return
     lib, actq = _load_libs()
     ng = k >> 7
-    aq, asc = _act_quant(x)
     stream = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
-    if os.getenv("VLLM_W4A8_SKIP_PREP") == "1":
-        # ABLATION ONLY (wrong results, valid timing): measures the cost of the
-        # perm+rowsum launches on the per-token critical path.
-        aqp = aq
-        rsg = _skip_prep_zeros(x.device, m, ng)
+    rows = _gemv_tpl(m)   # padded template rows: kernel touches up to `rows`
+    if os.getenv("VLLM_W4A8_SINGLE_LAYOUT", "1") != "0":
+        # ONE launch on the per-token path: quantize + per-128-group rowsums.
+        # The weight tile is pre-baked in kernel order, so there is no perm and
+        # no separate rowsum kernel (measured -6.6% C1 before this change).
+        aqp = torch.empty(rows, k, dtype=torch.int8, device=x.device)
+        asc = torch.empty(rows, dtype=torch.float16, device=x.device)
+        rsg = torch.zeros(rows, ng, dtype=torch.int32, device=x.device)
+        lib.w4a8_act_quant_rsg(x.data_ptr(), aqp.data_ptr(), asc.data_ptr(),
+                               rsg.data_ptr(), m, k, stream)
     else:
+        aq, asc = _act_quant(x)
         aqp = torch.empty_like(aq)
         rsg = torch.empty(m, ng, dtype=torch.int32, device=x.device)
         lib.w4a8_perm_rowsum(aq.data_ptr(), aqp.data_ptr(), rsg.data_ptr(), m, k, stream)
     n = out.shape[-1]
-    fn = getattr(lib, f"w4a8_gemv_{min(m, W4A8_GEMV_MAX_M)}")
+    fn = getattr(lib, f"w4a8_gemv_{rows}")
     fn(
         aqp.data_ptr(),
         b.data_ptr(),
@@ -207,7 +223,27 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
         # int4 packs 8 nibbles per int32 -> K/8 words per row. The kernel wants
         # [K/32 chunks][N][16 B] (4 words per column contiguous): regroup the
         # word-major bytes into chunk-major before use.
-        w8 = w_q.contiguous().view(torch.uint8)      # [K/8][N][4B]
+        # SINGLE-LAYOUT: relabel nibbles so the kernel can consume a NATURAL
+        # activation (no perm kernel per token). The kernel pairs A byte p with
+        # nibble q(p) = [0,2,4,6,1,3,5,7]; storing element [0,4,1,5,2,6,3,7][p]
+        # at position p makes that pairing exact (verified vs the fp16 weights
+        # and vs the proven permuted path). Zero-point stays a rowsum
+        # correction: sdot4 reads the expanded nibbles as UNSIGNED 0..15, so
+        # the signed-nibble bake (xor 0x88) is invalid and was rejected.
+        # view(uint8) flattens the last dim: reshape back to [K/8][N][4B]
+        w8 = w_q.contiguous().view(torch.uint8).reshape(
+            w_q.shape[0], w_q.shape[1], 4)
+        if os.getenv("VLLM_W4A8_SINGLE_LAYOUT", "1") != "0":
+            t16 = w8.to(torch.int16)
+            b0, b1, b2, b3 = (t16[..., j] & 0xFF for j in range(4))
+            n0 = (b0 & 0x0F) | ((b2 & 0x0F) << 4)
+            n1 = ((b0 >> 4) & 0x0F) | (b2 & 0xF0)
+            n2 = (b1 & 0x0F) | ((b3 & 0x0F) << 4)
+            n3 = ((b1 >> 4) & 0x0F) | (b3 & 0xF0)
+            w8 = torch.stack(
+                [(n0 & 0xFF).to(torch.uint8), (n1 & 0xFF).to(torch.uint8),
+                 (n2 & 0xFF).to(torch.uint8), (n3 & 0xFF).to(torch.uint8)], dim=-1
+            ).contiguous()
         tile = (
             w8.reshape(w_q.shape[0] // 4, 4, w_q.shape[1], 4)
             .permute(0, 2, 1, 3)
