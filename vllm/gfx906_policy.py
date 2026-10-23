@@ -199,14 +199,32 @@ def emit_boot_banner(policy=None, kv_block=None, kv_tokens=None):
             + [_center(a) for a in ART_WARNING]
             + [
                 "",
-                _center("THIS FORK IS TUNED FOR W8A8 GPTQ GS128 ONLY"),
+                _center("THIS FORK IS TUNED FOR W8A8/W4A8 GPTQ GS128 ONLY"),
                 "",
                 f"   target : {policy.reason}",
-                "   required : quant=GPTQ   bits=8   group=128",
+                "   required : quant=GPTQ   bits=4|8   group=128   sym",
                 "",
                 "   Continuing on stock GEMM — expect reduced performance.",
             ]
         )
+        return
+
+    if policy.quant_path == "w4a8_col":
+        _box(
+            [""]
+            + [_center(a) for a in ART_DOT4]
+            + [
+                "",
+                "   W4A8 GPTQ GS128 TARGET (LANECOL GEMV)",
+                f"   spec NS{policy.nspec} - residency {policy.residency} - cudagraph "
+                + ("FULL+PIECEWISE" if policy.cudagraph else "off"),
+                "",
+                f"   tp={policy.tp} - seqs={policy.seqs} - batch={_batch()} - "
+                f"kv_block={kv_block if kv_block else chr(39)+chr(39)} - "
+                f"kv={kv_tokens if kv_tokens else chr(39)+chr(39)}",
+            ]
+        )
+        _mooncake_check(policy, kv_block)
         return
 
     _box(

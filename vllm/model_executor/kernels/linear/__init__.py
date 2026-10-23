@@ -850,6 +850,10 @@ def choose_mp_linear_kernel(
             platform_kernels = list(platform_kernels)
             platform_kernels.remove(ExllamaLinearKernel)
             platform_kernels.insert(0, ExllamaLinearKernel)
+            # W4A8 lanecol claims uint4+sym+gs128 before Exllama's uint4
+            # routing; Exllama keeps everything else (W8A8, asym uint4).
+            platform_kernels.remove(W4A8LanecolKernel)
+            platform_kernels.insert(0, W4A8LanecolKernel)
 
     # Apply --linear-backend filtering when set.
     platform_kernels = _resolve_backend_kernels(
