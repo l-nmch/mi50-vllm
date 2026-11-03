@@ -1,3 +1,10 @@
+# PROJECT FOCUS (2026-11-03)
+
+**Production is the 27B on a split PP/TG topology with Mooncake** - TP2 prefill + TP2 decode, Mooncake as
+both the KV handoff (HIP IPC, ~3.8 GB/s) and the L1/L2 cache (32 GB DRAM + 2 TB SATA). The Flash-Next W4A8
+lane is dormant; do not switch prod back to it without an explicit instruction from Brad.
+Gitea is the project source of truth (the Obsidian wiki excepted).
+
 # Building the gfx906 serving images from this repo
 
 Every image we run is a **thin overlay on one base image**. The base is published; everything above it is
