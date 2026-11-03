@@ -1435,6 +1435,11 @@ def unify_kv_cache_spec_page_size(
 
     """
     page_sizes = {layer.page_size_bytes for layer in kv_cache_spec.values()}
+    if __import__("os").environ.get("GFX906_FA_DEBUG_SHAPES"):
+        print(
+            f"[unify] layers={len(kv_cache_spec)} page_sizes={sorted(page_sizes)[:6]}",
+            flush=True,
+        )
     if len(page_sizes) <= 1:
         # All layers have the same page size, no need to unify.
         return kv_cache_spec

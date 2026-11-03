@@ -295,6 +295,10 @@ class QuickAllReduce:
             props = torch.cuda.get_device_properties(0)
             gcn_arch = getattr(props, "gcnArchName", "")
             supported_archs = ["gfx94", "gfx95"]
+            if __import__("os").getenv("VLLM_QUICK_AR_ALLOW_GFX906") == "1":
+                # the quickreduce kernels ARE compiled for gfx906 in this wheel; the arch list is
+                # a policy gate, not a capability check. Opt-in only.
+                supported_archs = supported_archs + ["gfx906"]
             return any(gfx in gcn_arch for gfx in supported_archs)
         except Exception as e:
             logger.warning("Failed to determine ROCm for quick allreduce: %s", e)

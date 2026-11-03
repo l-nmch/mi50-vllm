@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import os  # gfx906: needed by the _all_reduce_out_place sidecar hook
+
 # Copyright 2023 The vLLM team.
 # Adapted from
 # https://github.com/NVIDIA/Megatron-LM/blob/main/megatron/core/parallel_state.py
@@ -745,6 +747,17 @@ class GroupCoordinator:
     def _all_reduce_out_place(self, input_: torch.Tensor) -> torch.Tensor:
         if self.device_communicator is None:
             raise ValueError("No device communicator found")
+        # vnext's interception point (their parallel_state.py:840): hooking here catches every TP
+        # all-reduce no matter which caller issued it, which is what our communication_op and
+        # linear.py hooks were missing.
+        if os.getenv("VLLM_GFX906_HOST_AR", "0") == "1":
+            try:
+                from vllm.distributed.device_communicators import gfx906_host_ar as _har
+
+                if _har.try_all_reduce_inplace(input_, self):
+                    return input_
+            except Exception:
+                pass
         return self.device_communicator.all_reduce(input_)
 
     def all_gather(self, input_: torch.Tensor, dim: int = -1) -> torch.Tensor:

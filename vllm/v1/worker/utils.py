@@ -424,7 +424,16 @@ def allocate_kv_cache(
         buf_size = ((raw_size + page_size - 1) // page_size) * page_size
     else:
         buf_size = raw_size
+    if __import__("os").environ.get("GFX906_FA_DEBUG_SHAPES"):
+        print(
+            f"[alloc] raw_size={raw_size} buf_size={buf_size} "
+            f"tensors={len(kv_cache_config.kv_cache_tensors)} "
+            f"groups={len(kv_cache_config.kv_cache_groups)}",
+            flush=True,
+        )
     buf = torch.zeros(buf_size, dtype=torch.int8, device=device)
+    if __import__("os").environ.get("GFX906_FA_DEBUG_SHAPES"):
+        print(f"[alloc] buffer zeroed ({buf.numel()} B)", flush=True)
 
     kv_caches: dict[str, torch.Tensor] = {}
     for tensor in kv_cache_config.kv_cache_tensors:

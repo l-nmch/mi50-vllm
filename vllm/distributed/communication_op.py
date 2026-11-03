@@ -10,7 +10,53 @@ from .parallel_state import get_tp_group
 
 
 def tensor_model_parallel_all_reduce(input_: torch.Tensor) -> torch.Tensor:
-    """All-reduce the input tensor across model parallel group."""
+    """All-reduce the input tensor across model parallel group.
+
+    VLLM_AR_STUB=1 skips the collective entirely: numerics are wrong by design and the output
+    is garbage, but the step time is valid. Used to measure the all-reduce share of a step.
+    """
+    import os as _os
+    if _os.getenv("VLLM_GFX906_PERSISTENT_AR", "0") == "1":
+        try:
+            from vllm.distributed.device_communicators import gfx906_persistent_ar as _par
+            _grp = get_tp_group()
+            _dc = getattr(_grp, "device_communicator", None)
+            _pnccl = getattr(_dc, "pynccl_comm", None)
+            if _pnccl is not None and _par.try_all_reduce_inplace(_pnccl, input_):
+                return input_          # the sidecar reduces in place
+        except Exception:
+            pass
+    if _os.getenv("VLLM_GFX906_HOST_AR", "0") == "1":
+        try:
+            from vllm.distributed.device_communicators import gfx906_host_ar as _har
+            if _har.try_all_reduce_inplace(input_):
+                return input_          # host-bounce all-reduce reduces in place
+        except Exception:
+            pass
+    if _os.getenv("VLLM_AR_STUB") == "1":
+        return input_
+    return get_tp_group().all_reduce(input_)
+
+
+def tensor_model_parallel_all_reduce_inplace_kind(
+    input_: torch.Tensor, kind: str
+) -> torch.Tensor:
+    """In-place TP all-reduce with a static row-parallel family label.
+
+    Mirrors vnext's `tensor_model_parallel_all_reduce_inplace_kind`: `kind` is a compile-time
+    constant supplied by `RowParallelLinear`, which is what lets the custom collective be traced and
+    captured instead of being a runtime decision.
+    """
+    import os as _os
+    if _os.getenv("VLLM_GFX906_HOST_AR", "0") == "1":
+        try:
+            from vllm.distributed.device_communicators import gfx906_host_ar as _har
+            if _har.try_all_reduce_inplace(input_):
+                return input_          # reduces in place
+        except Exception:
+            pass
+    if _os.getenv("VLLM_AR_STUB") == "1":
+        return input_                  # measurement only: numerics are wrong by design
     return get_tp_group().all_reduce(input_)
 
 

@@ -225,6 +225,22 @@ extern "C" hipError_t launch_quantize_q8_0_dense(
     hipStream_t stream
 );
 
+extern "C" hipError_t launch_reshape_and_cache_q4(
+    const __half  * value,
+    const int64_t * slot_mapping,
+    uint8_t       * v_cache_q4,
+    int num_tokens,
+    int num_kv_heads,
+    int head_size,
+    int block_size,
+    int64_t value_token_stride,
+    int64_t value_head_stride,
+    int64_t cache_block_stride,
+    int64_t cache_token_stride,
+    int64_t cache_head_stride,
+    hipStream_t stream
+);
+
 extern "C" hipError_t launch_reshape_and_cache_q8(
     const __half  * key,
     const int64_t * slot_mapping,
@@ -337,6 +353,8 @@ extern "C" hipError_t launch_gather_paged_kv_quant_persistent(
 extern "C" hipError_t launch_gather_paged_kv_q8(
     const uint8_t * key_cache_q8,
     const __half  * value_cache,
+    const uint8_t * value_cache_q8,   // q8/q4 V rows, or nullptr
+    int v_bits,                       // 8 or 4
     const int32_t * block_table,
     const int32_t * seq_lens,
     const int32_t * kv_start,   // M1 clip, may be NULL
@@ -670,6 +688,48 @@ torch::Tensor quantize_q8_0(torch::Tensor k_fp16) {
 //
 // slot_mapping[i] < 0 → токен пропускается (padding).
 // ============================================================================
+
+// q4 V writer: same contract as reshape_and_cache_q8 but packs 4-bit quants.
+void reshape_and_cache_q4(
+    torch::Tensor value,          // [num_tokens, Hkv, D] fp16
+    torch::Tensor slot_mapping,   // [num_tokens]         int64
+    torch::Tensor v_cache_q4      // [num_blocks, block_size, Hkv, D/2 + (D/32)*2] uint8
+) {
+    TORCH_CHECK_CUDA(value);
+    TORCH_CHECK_CUDA(slot_mapping);
+    TORCH_CHECK_CUDA(v_cache_q4);
+    TORCH_CHECK(value.dtype() == torch::kFloat16, "value must be fp16");
+    TORCH_CHECK(slot_mapping.dtype() == torch::kInt64, "slot_mapping must be int64");
+    TORCH_CHECK(v_cache_q4.dtype() == torch::kUInt8, "v_cache_q4 must be uint8");
+    TORCH_CHECK(value.dim() == 3, "value must be [num_tokens, Hkv, D]");
+    TORCH_CHECK(v_cache_q4.dim() == 4, "v_cache_q4 must be [B, bs, Hkv, row]");
+
+    const int num_tokens   = value.size(0);
+    const int num_kv_heads = value.size(1);
+    const int head_size    = value.size(2);
+    TORCH_CHECK(head_size % 32 == 0, "head_size must be multiple of 32");
+    const int row_bytes = head_size / 2 + (head_size / 32) * 2;
+
+    const int block_size = v_cache_q4.size(1);
+    TORCH_CHECK(v_cache_q4.size(2) == num_kv_heads, "v_cache_q4 Hkv mismatch");
+    TORCH_CHECK(v_cache_q4.size(3) == row_bytes,
+                "v_cache_q4 row must be ", row_bytes, ", got ", v_cache_q4.size(3));
+    TORCH_CHECK(slot_mapping.size(0) == num_tokens, "slot_mapping length mismatch");
+    TORCH_CHECK(v_cache_q4.stride(3) == 1, "reshape_and_cache_q4: last dim must be contiguous");
+
+    auto stream = c10::hip::getCurrentHIPStream().stream();
+    hipError_t err = launch_reshape_and_cache_q4(
+        reinterpret_cast<const __half*>(value.data_ptr<at::Half>()),
+        slot_mapping.data_ptr<int64_t>(),
+        v_cache_q4.data_ptr<uint8_t>(),
+        num_tokens, num_kv_heads, head_size, block_size,
+        value.stride(0), value.stride(1),
+        v_cache_q4.stride(0), v_cache_q4.stride(1), v_cache_q4.stride(2),
+        stream);
+    TORCH_CHECK(err == hipSuccess,
+                "launch_reshape_and_cache_q4 failed: ", hipGetErrorString(err));
+}
+
 void reshape_and_cache_q8(
     torch::Tensor key,            // [num_tokens, Hkv, D] fp16
     torch::Tensor slot_mapping,   // [num_tokens]         int64
@@ -753,29 +813,49 @@ std::vector<torch::Tensor> gather_paged_kv_q8(
     int64_t Sk,
     c10::optional<torch::Tensor> k_out_opt = c10::nullopt,  // uint8 [B,Hkv,Sk,bytes] — grow-buffer
     c10::optional<torch::Tensor> v_out_opt = c10::nullopt,   // fp16  [B,Hkv,Sk,D]
-    c10::optional<torch::Tensor> kv_start_opt = c10::nullopt // int32  [B], M1 clip
+    c10::optional<torch::Tensor> kv_start_opt = c10::nullopt, // int32  [B], M1 clip
+    c10::optional<torch::Tensor> value_cache_q8_opt = c10::nullopt, // uint8, packed q8/q4 V
+    int64_t v_bits = 8
 ) {
     TORCH_CHECK_CUDA(key_cache_q8);
-    TORCH_CHECK_CUDA(value_cache);
+    const bool v_is_q8 = value_cache_q8_opt.has_value();
+    if (!v_is_q8) TORCH_CHECK_CUDA(value_cache);
     TORCH_CHECK_CUDA(block_table);
     TORCH_CHECK_CUDA(seq_lens);
 
     TORCH_CHECK(key_cache_q8.dtype() == torch::kUInt8, "key_cache_q8 must be uint8");
-    TORCH_CHECK(value_cache.dtype()  == torch::kFloat16, "value_cache must be fp16");
+    if (!v_is_q8) TORCH_CHECK(value_cache.dtype() == torch::kFloat16, "value_cache must be fp16");
     TORCH_CHECK(seq_lens.dtype()     == torch::kInt32,  "seq_lens must be int32");
 
     TORCH_CHECK(key_cache_q8.dim() == 4, "key_cache_q8 must be 4D");
-    TORCH_CHECK(value_cache.dim()  == 4, "value_cache must be 4D");
+    if (!v_is_q8) TORCH_CHECK(value_cache.dim() == 4, "value_cache must be 4D");
 
     const int num_blocks        = key_cache_q8.size(0);
     const int block_size        = key_cache_q8.size(1);
     const int num_kv_heads      = key_cache_q8.size(2);
     const int bytes_per_row     = key_cache_q8.size(3);
-    const int D                 = value_cache.size(3);
+    // Packed q8-V: D is recovered from K's row size; value_cache is unused.
+    const int D = v_is_q8 ? ((bytes_per_row / 34) * 32) : (int)value_cache.size(3);
 
-    TORCH_CHECK(value_cache.size(0) == num_blocks, "value_cache blocks mismatch");
-    TORCH_CHECK(value_cache.size(1) == block_size, "value_cache block_size mismatch");
-    TORCH_CHECK(value_cache.size(2) == num_kv_heads, "value_cache Hkv mismatch");
+    if (!v_is_q8) {
+        TORCH_CHECK(value_cache.size(0) == num_blocks, "value_cache blocks mismatch");
+        TORCH_CHECK(value_cache.size(1) == block_size, "value_cache block_size mismatch");
+        TORCH_CHECK(value_cache.size(2) == num_kv_heads, "value_cache Hkv mismatch");
+    } else {
+        const auto & vq = value_cache_q8_opt.value();
+        TORCH_CHECK_CUDA(vq);
+        TORCH_CHECK(vq.dtype() == torch::kUInt8, "value_cache_q8 must be uint8");
+        TORCH_CHECK(vq.dim() == 4, "value_cache_q8 must be 4D");
+        // V row bytes depend on the codec: q8 mirrors K ((D/32)*34), q4 is
+        // D/2 packed nibbles + (D/32) fp16 scales = D/2 + D/16.
+        const int64_t v_row_bytes = (v_bits == 4)
+            ? (int64_t)(D / 2 + (D / 32) * 2)
+            : (int64_t)bytes_per_row;
+        TORCH_CHECK(vq.size(0) == num_blocks && vq.size(1) == block_size
+                    && vq.size(2) == num_kv_heads && vq.size(3) == v_row_bytes,
+                    "value_cache_q8 shape mismatch: got ", vq.size(3),
+                    " expected ", v_row_bytes, " (v_bits=", v_bits, ")");
+    }
     TORCH_CHECK(D % 32 == 0, "D must be multiple of 32");
     TORCH_CHECK(bytes_per_row == (D / 32) * 34,
                 "bytes_per_row must equal (D/32)*34, got ", bytes_per_row,
@@ -822,7 +902,13 @@ std::vector<torch::Tensor> gather_paged_kv_q8(
     };
 
     auto k_out = use_or_alloc(k_out_opt, key_cache_q8.options(), (int64_t)bytes_per_row);
-    auto v_out = use_or_alloc(v_out_opt, value_cache.options(),  (int64_t)D);
+    // q8-V: value_cache is Byte, but v_out is always fp16 — derive the options
+    // from the *fp16* dtype, not from the byte cache.
+    auto v_out = use_or_alloc(
+        v_out_opt,
+        v_is_q8 ? value_cache_q8_opt.value().options().dtype(torch::kFloat16)
+                : value_cache.options(),
+        (int64_t)D);
 
     // Strides.
     // Use the tensors' REAL strides: value_cache is typically
@@ -833,11 +919,12 @@ std::vector<torch::Tensor> gather_paged_kv_q8(
     const int64_t cache_token_stride    = key_cache_q8.stride(1);
     const int64_t cache_head_stride_q8  = key_cache_q8.stride(2);
 
-    const int64_t v_cache_block_stride  = value_cache.stride(0);
-    const int64_t v_cache_token_stride  = value_cache.stride(1);
-    const int64_t v_cache_head_stride   = value_cache.stride(2);
+    const auto & v_src_for_strides = v_is_q8 ? value_cache_q8_opt.value() : value_cache;
+    const int64_t v_cache_block_stride  = v_src_for_strides.stride(0);
+    const int64_t v_cache_token_stride  = v_src_for_strides.stride(1);
+    const int64_t v_cache_head_stride   = v_src_for_strides.stride(2);
 
-    TORCH_CHECK(key_cache_q8.stride(3) == 1 && value_cache.stride(3) == 1,
+    TORCH_CHECK(key_cache_q8.stride(3) == 1 && v_src_for_strides.stride(3) == 1,
                 "gather_paged_kv_q8: last dim must be contiguous");
 
     // M1 window clip: per-seq absolute start; tokens [0, start) are not
@@ -857,7 +944,9 @@ std::vector<torch::Tensor> gather_paged_kv_q8(
     auto stream = c10::hip::getCurrentHIPStream().stream();
     hipError_t err = launch_gather_paged_kv_q8(
         key_cache_q8.data_ptr<uint8_t>(),
-        reinterpret_cast<const __half*>(value_cache.data_ptr<at::Half>()),
+        v_is_q8 ? nullptr : reinterpret_cast<const __half*>(value_cache.data_ptr<at::Half>()),
+        v_is_q8 ? reinterpret_cast<const uint8_t*>(value_cache_q8_opt.value().data_ptr()) : nullptr,
+        (int)v_bits,
         block_table.data_ptr<int32_t>(),
         seq_lens.data_ptr<int32_t>(),
         kv_start_ptr,
@@ -959,6 +1048,8 @@ std::vector<torch::Tensor> gather_paged_kv_fp16(
     hipError_t err = launch_gather_paged_kv_q8(
         reinterpret_cast<const uint8_t*>(key_cache.data_ptr<at::Half>()),
         reinterpret_cast<const __half*>(value_cache.data_ptr<at::Half>()),
+        nullptr,   // no q8 V on the fp16 fallback path
+        8,         // v_bits (unused when value_cache_q8 is null)
         block_table.data_ptr<int32_t>(),
         seq_lens.data_ptr<int32_t>(),
         nullptr,   // no clip: the fp16 fallback path keeps full gather
@@ -1478,7 +1569,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           py::arg("block_table"), py::arg("seq_lens"), py::arg("Sk"),
           py::arg("k_out") = c10::nullopt,
           py::arg("v_out") = c10::nullopt,
-          py::arg("kv_start") = c10::nullopt);
+          py::arg("kv_start") = c10::nullopt,
+          py::arg("value_cache_q8") = c10::nullopt,
+          py::arg("v_bits") = 8);
+    m.def("reshape_and_cache_q4", &reshape_and_cache_q4,
+          "Quantise fp16 V into a paged q4_0 cache (planar: D/2 nibbles | D/32 fp16 scales)",
+          py::arg("value"), py::arg("slot_mapping"), py::arg("v_cache_q4"));
     m.def("gather_paged_kv_fp16", &gather_paged_kv_fp16,
           "LEGACY-path fused gather: paged fp16 K + paged fp16 V -> contiguous "
           "BHSD outputs. Returns [k_out, v_out]. V tail zeroed per seq_lens; "

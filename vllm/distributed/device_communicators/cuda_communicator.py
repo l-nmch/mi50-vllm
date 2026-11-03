@@ -333,6 +333,21 @@ class CudaCommunicator(DeviceCommunicatorBase):
         )
 
     def all_reduce(self, input_):
+        # gfx906: lowest Python layer for TP collectives. Count every call so we can tell whether the
+        # hot decode all-reduce actually reaches this method, and give the sidecar first refusal here
+        # (vnext patches the coordinator; this is the equivalent bottom-of-stack point).
+        try:
+            import os as _os
+
+            with open(f"/dev/shm/dc_ar_{_os.getpid()}.cnt", "a") as _f:
+                _f.write(f"{input_.numel()}\n")
+            if _os.getenv("VLLM_GFX906_HOST_AR", "0") == "1":
+                from vllm.distributed.device_communicators import gfx906_host_ar as _har
+
+                if _har.try_all_reduce_inplace(input_):
+                    return input_
+        except Exception:
+            pass
         fi_ar_comm = self.fi_ar_comm
         use_fi_ar = (
             fi_ar_comm is not None

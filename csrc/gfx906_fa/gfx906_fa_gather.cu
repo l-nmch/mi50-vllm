@@ -106,11 +106,14 @@ extern "C" __global__ void gather_paged_kv_q8_kernel(
     int64_t cache_head_stride_q8, // bytes_per_row (K)
     int64_t v_cache_block_stride, // block_size * Hkv * D
     int64_t v_cache_token_stride, // Hkv * D
-    int64_t v_cache_head_stride   // D
+    int64_t v_cache_head_stride,  // D
+    const uint8_t * __restrict__ value_cache_q8,  // q8/q4 V rows, or nullptr
+    int v_bits,                                   // 8 = q8_0 row, 4 = q4_0 row
+    int z_base
 ) {
     const int seq_idx  = blockIdx.x;
     const int head_idx = blockIdx.y;
-    const int tok_pos  = blockIdx.z;
+    const int tok_pos  = z_base + blockIdx.z;
     if (seq_idx >= num_seqs || head_idx >= num_kv_heads || tok_pos >= Sk) return;
 
     const int lane = threadIdx.x;   // 0..63
@@ -191,6 +194,49 @@ extern "C" __global__ void gather_paged_kv_q8_kernel(
         for (int i = tail_start; i < bytes_per_row; ++i) {
             k_dst[i] = k_src[i];
         }
+    }
+
+    // ---------- V: q4/q8 dequant when value_cache_q8 != nullptr ----------
+    if (value_cache_q8 != nullptr) {
+        const uint8_t * v_src8 =
+            value_cache_q8
+            + (int64_t)phys_block   * v_cache_block_stride
+            + (int64_t)block_offset * v_cache_token_stride
+            + (int64_t)head_idx     * v_cache_head_stride;
+        __half * vdst8 = v_out + v_dst_base;
+        if (v_bits == 4) {
+            // PLANAR q4 row: [ D/2 packed nibbles | (D/32) fp16 scales ]
+            const uint8_t * packed = v_src8;
+            const __half  * s4 = reinterpret_cast<const __half *>(v_src8 + (D >> 1));
+            const int nb4 = D >> 5;
+            for (int blk = lane; blk < nb4; blk += 64) {
+                const float s = __half2float(s4[blk]);
+                __half * d8 = vdst8 + (blk << 5);
+                const uint8_t * pb = packed + (blk << 4);
+                #pragma unroll
+                for (int j = 0; j < 16; ++j) {
+                    const uint8_t byte = pb[j];
+                    int lo = byte & 0xF; if (lo > 7) lo -= 16;
+                    int hi = byte >> 4;  if (hi > 7) hi -= 16;
+                    d8[(j << 1)]     = __float2half((float)lo * s);
+                    d8[(j << 1) + 1] = __float2half((float)hi * s);
+                }
+            }
+            return;
+        }
+        // PLANAR q8 row (this fork): [ D int8 quants | (D/32) fp16 scales ]
+        // — see csrc/gfx906_fa/gfx906_fa_quant.cu (plan_fa_part_A.md).
+        const int8_t  * q    = reinterpret_cast<const int8_t *>(v_src8);
+        const __half  * srow = reinterpret_cast<const __half *>(v_src8 + D);
+        const int nblk = D >> 5;                 // D/32 blocks per head row
+        for (int blk = lane; blk < nblk; blk += 64) {
+            const float s = __half2float(srow[blk]);
+            __half    * d8 = vdst8 + (blk << 5);
+            const int8_t * qb = q + (blk << 5);
+            #pragma unroll
+            for (int j = 0; j < 32; ++j) d8[j] = __float2half((float)qb[j] * s);
+        }
+        return;
     }
 
     // ---------- V copy (fp16 × D) ----------
@@ -832,6 +878,8 @@ extern "C" hipError_t launch_gather_paged_kv_quant(
 extern "C" hipError_t launch_gather_paged_kv_q8(
     const uint8_t * key_cache_q8,
     const __half  * value_cache,
+    const uint8_t * value_cache_q8,   // q8/q4 V rows, or nullptr
+    int v_bits,                       // 8 or 4
     const int32_t * block_table,
     const int32_t * seq_lens,
     const int32_t * kv_start,   // M1 clip (LOCKSTEP), may be NULL
@@ -871,10 +919,14 @@ extern "C" hipError_t launch_gather_paged_kv_q8(
     // gridDim.z: for very long contexts (max_model_len ~ 65-70K) switch to
     // V2 (gridDim.z = ceil(Sk/block_size) — safe).
     if (cached_version == 1 && Sk > 65535) cached_version = 2;
+    // q8-V dequant exists only in V1; V1 is z-chunked below (gridDim.z <= 65535).
+    if (value_cache_q8 != nullptr) cached_version = 1;
 
     if (cached_version == 1) {
         dim3 block(64, 1, 1);
-        dim3 grid(num_seqs, num_kv_heads, Sk);
+        for (int z0 = 0; z0 < Sk; z0 += 65535) {
+        const int zc = (Sk - z0 < 65535) ? (Sk - z0) : 65535;
+        dim3 grid(num_seqs, num_kv_heads, zc);
         gather_paged_kv_q8_kernel<<<grid, block, 0, stream>>>(
             key_cache_q8, value_cache,
             block_table, seq_lens, kv_start,
@@ -882,8 +934,10 @@ extern "C" hipError_t launch_gather_paged_kv_q8(
             num_seqs, num_kv_heads, Sk, D, bytes_per_row, block_size,
             max_blocks_per_seq,
             cache_block_stride, cache_token_stride, cache_head_stride_q8,
-            v_cache_block_stride, v_cache_token_stride, v_cache_head_stride
+            v_cache_block_stride, v_cache_token_stride, v_cache_head_stride,
+            value_cache_q8, v_bits, z0
         );
+        }
     } else {
         // V2: 1 wg = 1 paged block, 128 threads, grid reduced by block_size.
         const int n_paged_blocks = (Sk + block_size - 1) / block_size;

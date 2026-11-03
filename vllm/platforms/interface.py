@@ -994,6 +994,15 @@ class Platform:
             if indexer_align:
                 attn_block_size = indexer_align * cdiv(attn_block_size, indexer_align)
 
+        if __import__("os").environ.get("GFX906_FA_DEBUG_SHAPES"):
+            print(
+                f"[blk] mamba_page={mamba_page_size} "
+                f"attn_1tok={attn_page_size_1_token} "
+                f"derived_block={attn_block_size} cur_block={cache_config.block_size} "
+                f"mamba_mode={cache_config.mamba_cache_mode} "
+                f"mamba_block={getattr(cache_config, 'mamba_block_size', None)}",
+                flush=True,
+            )
         if cache_config.block_size < attn_block_size:
             cache_config.block_size = attn_block_size
             logger.info(

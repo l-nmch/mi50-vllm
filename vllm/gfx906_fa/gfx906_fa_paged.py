@@ -707,10 +707,13 @@ def forward_paged(
             # margin guarantees the floored start is materialized.
             kv_start_tensor = _gather_clip_start(
                 seq_lens, cu_seqlens_q, window, num_seqs)
+        _v_q8 = value_cache if value_cache.dtype == torch.uint8 else None
         K_q8, V_bhsd = gfx906_fa.gather_paged_kv_q8(
             key_cache_q8, value_cache, bt_i32, sl_i32, Sk_pad,
             k_out=k_exact, v_out=v_exact,
             kv_start=kv_start_tensor,
+            value_cache_q8=_v_q8,
+            v_bits=(4 if _os.environ.get("GFX906_FA_KV_SLOT", "off") == "q4" else 8),
         )
         # K_q8: [B, Hkv, Sk_pad, bytes]; V_bhsd: [B, Hkv, Sk_pad, D] — уже padded.
         if _DOUBLE_CHECK and kv_start_tensor is None:

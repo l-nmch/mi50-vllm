@@ -193,6 +193,13 @@ class MmapShardedNGramEmbedding(nn.Module):
         self._dummy_weights = dummy_weights
         self.params_dtype: torch.dtype | None = None
         self._shards: list[torch.Tensor | None] = [None] * num_shards
+        # Monolithic checkpoints store the whole PLE table as one tensor. Held
+        # here until finalize_shard_layout() knows the model's id space, then
+        # sliced canonically into the shards this runtime expects.
+        self._monolithic_table: torch.Tensor | None = None
+        # Set by the owning PLE layer (model dtype); used to cast the small
+        # per-token lookups and to size their output buffers.
+        self.runtime_dtype: torch.dtype | None = None
         self._warned_bad_ids = False
         # Set by finalize_shard_layout() from the shards actually loaded. Until
         # then (and for dummy weights) the configured uniform capacity is used.
@@ -232,10 +239,46 @@ class MmapShardedNGramEmbedding(nn.Module):
         the shards themselves, which are the only record of where each id's row
         lives. See `build_ple_shard_layout` for what goes wrong otherwise.
 
-        Returns True once a layout was derived from every shard. Until then the
+        returned True once a layout was derived from every shard. Until then the
         configured uniform split stands, and a shard that never arrives still
         raises on use rather than being papered over.
         """
+        if self._monolithic_table is not None and any(
+            tensor is None for tensor in self._shards
+        ):
+            if not vocab_size:
+                return False
+            # Slice the monolithic table the way vLLM's own splitter would for
+            # this id space: a uniform stride with a short last shard. Any rows
+            # past the id space are checkpoint padding and are dropped -- they
+            # are never addressable. Slicing yields views, so the table stays
+            # page-cache backed and is never copied.
+            rows = canonical_ple_shard_rows(
+                self.num_shards, self.shard_row_capacity, vocab_size
+            )
+            total = int(self._monolithic_table.shape[0])
+            needed = sum(rows)
+            if total < needed:
+                raise ValueError(
+                    f"Monolithic PLE table holds {total} rows but the id space "
+                    f"{vocab_size} needs {needed} rows across {self.num_shards} "
+                    "shards"
+                )
+            offset = 0
+            for index, count in enumerate(rows):
+                # set_shard(), not a bare assignment: it records params_dtype
+                # (used to size the gather buffer) and validates the dtype.
+                self.set_shard(
+                    index, self._monolithic_table[offset : offset + count]
+                )
+                offset += count
+            logger.info(
+                "PLE monolithic table sliced into %d shards: %d rows addressable, "
+                "%d trailing padding rows dropped",
+                self.num_shards,
+                needed,
+                total - needed,
+            )
         if any(tensor is None for tensor in self._shards):
             if not self._dummy_weights:
                 logger.debug(
@@ -273,6 +316,47 @@ class MmapShardedNGramEmbedding(nn.Module):
     # a real embedding and therefore a plausible wrong answer. Row 0 costs one
     # wrong row for slots whose result is discarded anyway.
     PADDING_SENTINEL = -1
+
+    # The PLE layer's forward routes to the pinned host-buffer lookup when this
+    # is True. That path (qwen4_exp_amd_ple_ngram_embedding_pinned) performs the
+    # blocking D2H copy of the ids before the host-side mmap gather, which is
+    # what keeps the host read coherent; without it the host can read stale or
+    # uninitialised ids and index outside the shard's rows.
+    # False selects torch.ops.vllm.qwen4_exp_amd_ple_ngram_embedding, which is
+    # the capture-safe path in this build: it stages the device ids into a
+    # PINNED cpu buffer (blocking), gathers from the mmap'd shards on the host,
+    # then copies the result back through a pinned output. The `_pinned`-named
+    # op actually calls sync_lookup() with device ids, which is illegal during
+    # graph capture (unpinned D2H copy).
+    supports_prefetch: bool = False
+
+    @property
+    def out_dtype(self) -> torch.dtype:
+        """Dtype for gathered rows. params_dtype is only known once a shard has
+        loaded; before that (and for dummy loads) fall back to the runtime dtype
+        so the buffer is never created with the id tensor's Long dtype."""
+        return self.params_dtype or self.runtime_dtype or torch.float16
+
+    def sync_lookup(self, ids: torch.Tensor) -> torch.Tensor:
+        """Synchronous host-side lookup, for callers that skip the prefetch
+        pipeline. The gather itself runs on the host against mmap'd shards, so
+        device ids are staged to CPU first (blocking: the host reads them
+        immediately)."""
+        if ids.device.type != "cpu":
+            ids = ids.to("cpu", non_blocking=False)
+        return self.forward(ids)
+
+    def dequantize(
+        self, embeddings: torch.Tensor, output_dtype: torch.dtype | None = None
+    ) -> torch.Tensor:
+        """The PLE table is stored unquantized, so there is nothing to undo; the
+        only work is aligning the dtype with the runtime. gfx906 has no native
+        bf16 arithmetic, so the bf16 table's rows are cast to fp16 here (a
+        per-token tensor, not the table)."""
+        target = self.runtime_dtype or output_dtype or embeddings.dtype
+        if embeddings.dtype == target:
+            return embeddings
+        return embeddings.to(target)
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         if ids.device.type != "cpu":
@@ -316,6 +400,19 @@ class MmapShardedNGramEmbedding(nn.Module):
                         self.PADDING_SENTINEL,
                     )
                 flat_ids = flat_ids.masked_fill(bad, 0)
+        # Fast path (2026-10-25): this export ships ONE monolithic table, so an
+        # id IS its global row index. The 128-shard loop below exists to honour
+        # per-shard row boundaries of sharded checkpoints; with the monolithic
+        # view those boundaries are moot and a single index_select replaces
+        # ~128 masked gathers (~1.3k host ops) per token. Measured: the whole
+        # PLE op costs ~12.5 ms/step, most of it this loop.
+        mono = getattr(self, "_monolithic_table", None)
+        if mono is not None:
+            gathered = torch.index_select(mono, 0, flat_ids)
+            if gathered.dtype != self.out_dtype:
+                gathered = gathered.to(self.out_dtype)
+            return gathered.reshape(*original_shape, self.embedding_dim)
+
         starts, rows = self._shard_starts, self._shard_rows
         if starts is None:
             # No checkpoint layout recorded (dummy weights, or a direct-construction
@@ -325,7 +422,7 @@ class MmapShardedNGramEmbedding(nn.Module):
             )
             local_idx = flat_ids - shard_idx * self.shard_row_capacity
         out = flat_ids.new_empty(
-            (flat_ids.numel(), self.embedding_dim), dtype=self.params_dtype
+            (flat_ids.numel(), self.embedding_dim), dtype=self.out_dtype
         )
         # The loop below can only write rows whose shard index is in
         # range(num_shards). An id outside the table matches no mask, so its row
@@ -546,6 +643,7 @@ class Qwen4ExpNGramEmbedding(nn.Module):
             embedding_dim=self.head_dim,
             # params_dtype=torch.get_default_dtype(),
         )
+        self.ngram_embedding.runtime_dtype = self.runtime_dtype
 
         self.register_buffer(
             "positions_buffer",
@@ -561,6 +659,12 @@ class Qwen4ExpNGramEmbedding(nn.Module):
             ),
             persistent=False,
         )
+
+    @property
+    def out_dtype(self) -> torch.dtype:
+        """Output dtype for the PLE lookup buffers (the layer's runtime dtype;
+        gfx906 has no native bf16, so fp16 is the safe fallback)."""
+        return self.runtime_dtype or torch.float16
 
     @staticmethod
     def _shift_precompute(
@@ -665,7 +769,7 @@ class Qwen4ExpNGramEmbedding(nn.Module):
         if embedding.supports_prefetch:
             output = ngram_ids.new_empty(
                 (ngram_ids.shape[0], self.embedding_dim),
-                dtype=embedding.weight.dtype,
+                dtype=self.out_dtype,
             )
             torch.ops.vllm.qwen4_exp_amd_ple_ngram_embedding_pinned(
                 ngram_ids,
@@ -675,8 +779,7 @@ class Qwen4ExpNGramEmbedding(nn.Module):
             return output
         output = ngram_ids.new_empty(
             (ngram_ids.shape[0], self.embedding_dim),
-            dtype=self.runtime_dtype,
-            #            dtype=self.ngram_embedding.params_dtype,
+            dtype=self.out_dtype,
         )
         torch.ops.vllm.qwen4_exp_amd_ple_ngram_embedding(
             ngram_ids,
@@ -734,6 +837,22 @@ class Qwen4ExpNGramEmbedding(nn.Module):
                 # of privately materialized once per process.
                 embedding.set_shard(shard_index, loaded_weight.to("cpu"))
                 loaded.add(f"ngram_embedding.shard_{shard_index}")
+                continue
+            if name == "ngram_embedding.weight":
+                # Monolithic checkpoint: the table arrives as one tensor even
+                # though config says split_ngram_parts shards. Hold it here --
+                # the split boundaries depend on the model's id space, which is
+                # only known once the layout buffers are in (they come later in
+                # the shard order). finalize_shard_layout() slices it.
+                embedding = self.ngram_embedding
+                if loaded_weight.shape[1] != embedding.embedding_dim:
+                    raise ValueError(
+                        f"Shape mismatch for monolithic PLE table: expected "
+                        f"embedding_dim {embedding.embedding_dim}, got "
+                        f"{tuple(loaded_weight.shape)}"
+                    )
+                embedding._monolithic_table = loaded_weight.to("cpu")
+                loaded.add("ngram_embedding.weight")
                 continue
             regular_weights.append((name, loaded_weight))
 

@@ -39,6 +39,7 @@
 #include <cstdint>
 
 #include "kernel/q8_0_quantize.cuh"
+#include "kernel/q4_0_quantize.cuh"
 
 
 
@@ -211,5 +212,92 @@ extern "C" hipError_t launch_reshape_and_cache_q8(
         key_token_stride, key_head_stride,
         cache_block_stride, cache_token_stride, cache_head_stride
     );
+    return hipGetLastError();
+}
+
+
+// ---------------------------------------------------------------------------
+// reshape_and_cache_q4 — quantise FP16 V-tokens into a paged q4_0 cache.
+//
+// Row layout (PLANAR, matches the q8 convention in this fork):
+//   [ D/2 packed nibbles | (D/32) fp16 scales ]        -> (D/2 + D/16) bytes
+// Nibble order: byte j holds value 2j in the LOW nibble, 2j+1 in the HIGH nibble,
+// two's complement 4-bit. Symmetric: scale = amax/7 per 32-value block.
+// ---------------------------------------------------------------------------
+extern "C" __global__ void reshape_and_cache_q4_kernel(
+    const __half  * __restrict__ value,
+    const int64_t * __restrict__ slot_mapping,
+    uint8_t       * __restrict__ v_cache_q4,
+    int num_tokens,
+    int num_kv_heads,
+    int head_size,
+    int block_size,
+    int64_t value_token_stride,
+    int64_t value_head_stride,
+    int64_t cache_block_stride,
+    int64_t cache_token_stride,
+    int64_t cache_head_stride
+) {
+    const int token_idx = blockIdx.x;
+    const int head_idx  = blockIdx.y;
+    if (token_idx >= num_tokens || head_idx >= num_kv_heads) return;
+
+    const int64_t slot = slot_mapping[token_idx];
+    if (slot < 0) return;
+
+    const int64_t block_idx    = slot / block_size;
+    const int64_t block_offset = slot % block_size;
+
+    const __half * x_row = value
+        + token_idx * value_token_stride
+        + head_idx  * value_head_stride;
+    uint8_t * y_row = v_cache_q4
+        + block_idx    * cache_block_stride
+        + block_offset * cache_token_stride
+        + head_idx     * cache_head_stride;
+
+    const int lane    = threadIdx.x;   // 0..63
+    const int half_id = lane / 32;
+    const int li      = lane % 32;
+    const int nblk    = head_size / 32;
+    const int half_bytes = head_size / 2;
+
+    for (int b0 = 0; b0 < nblk; b0 += 2) {
+        const int b = b0 + half_id;
+        if (b < nblk) {
+            quantize_block_q4_0_halfwarp_planar(
+                x_row + b * QK4_0_SZ,
+                y_row + b * 16,
+                reinterpret_cast<__half *>(y_row + half_bytes) + b,
+                li
+            );
+        }
+    }
+}
+
+extern "C" hipError_t launch_reshape_and_cache_q4(
+    const __half  * value,
+    const int64_t * slot_mapping,
+    uint8_t       * v_cache_q4,
+    int num_tokens,
+    int num_kv_heads,
+    int head_size,
+    int block_size,
+    int64_t value_token_stride,
+    int64_t value_head_stride,
+    int64_t cache_block_stride,
+    int64_t cache_token_stride,
+    int64_t cache_head_stride,
+    hipStream_t stream
+) {
+    if (num_tokens == 0 || num_kv_heads == 0) return hipSuccess;
+    if (head_size % 32 != 0) return hipErrorInvalidValue;
+    dim3 block(64, 1, 1);
+    dim3 grid(num_tokens, num_kv_heads, 1);
+    reshape_and_cache_q4_kernel<<<grid, block, 0, stream>>>(
+        value, slot_mapping, v_cache_q4,
+        num_tokens, num_kv_heads, head_size, block_size,
+        value_token_stride, value_head_stride,
+        cache_block_stride, cache_token_stride, cache_head_stride);
     return hipGetLastError();
 }
