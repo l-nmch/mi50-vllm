@@ -1,0 +1,6 @@
+# v31-dflash:1.37 — J4: our env prefixes are no longer "unknown" to vLLM's checker.
+FROM v31-dflash:1.36
+COPY patch_env_allow.py /opt/caps/patch_env_allow.py
+RUN python3 /opt/caps/patch_env_allow.py \
+ && python3 -m py_compile /usr/local/lib/python3.12/dist-packages/vllm/platforms/interface.py \
+ && echo ENVALLOW_OK

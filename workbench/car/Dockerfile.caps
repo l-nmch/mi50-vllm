@@ -1,0 +1,15 @@
+# v31-dflash:1.36 — make the policy the single source of truth for dot4 / single-layout.
+#
+# Today two layers decide the same thing with different defaults:
+#   gfx906_policy.resolve(): bits==8 & gs128 -> quant_path="w8a8_col", residency="single"
+#   exllama.py (module constants): _dot4_mode=env("VLLM_GFX906_DOT4","0"),  _SINGLE_LAYOUT=env(...,"0")
+# so a 27B needs -e VLLM_GFX906_DOT4=col or it silently runs stock, and the layout default contradicts
+# the policy. This layer makes resolve() *push* its decision into the env the kernel layer reads, so the
+# behaviour the policy announces is the behaviour that runs — no flags required, DOT4=0 still an opt-out.
+FROM v31-dflash:1.35
+
+COPY patch_policy_push.py /opt/caps/patch_policy_push.py
+
+RUN python3 /opt/caps/patch_policy_push.py \
+ && python3 -m py_compile /usr/local/lib/python3.12/dist-packages/vllm/gfx906_policy.py \
+ && echo "policy patch compiled"
