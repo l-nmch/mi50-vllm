@@ -57,8 +57,12 @@ this file and re-run the verification below.
 ## 4. `v31-dflash:1.39-kv-multikv` — the multi-connector patch
 
 ```
-cd docker/multikv && ./build.sh          # builds + asserts the patch is present + py_compile
+cd docker/multikv && ./build.sh
+# equivalent, from the repo root (note the build CONTEXT is the subdirectory):
+docker build -f docker/multikv/Dockerfile docker/multikv -t v31-dflash:1.39-kv-multikv
 ```
+The context matters: the Dockerfile's `COPY multi_connector.patched.py` resolves relative to
+`docker/multikv/`, not the repo root.
 `docker/multikv/` contains:
 - `Dockerfile` — `FROM v31-dflash:1.39-kv`, one file replaced
 - `multi_connector.patched.py` — the replacement (`vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py`)
