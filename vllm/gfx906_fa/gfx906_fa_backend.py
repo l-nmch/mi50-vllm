@@ -419,7 +419,7 @@ class Gfx906FABackend(AttentionBackend):
             )
         padded = _padded_head_size(spec.head_size)
         mode = _kv_pack.slot_mode()
-        if mode != "off":
+        if mode != _kv_pack.K16V16:
             # Packed slot (our format; see kv_pack.py). K is q8_0 for every
             # mode, V's codec is the mode, and the slot is byte-exact — head-dim
             # padding would break the offsets, so it is rejected here.
@@ -1321,7 +1321,7 @@ class Gfx906FAImpl(AttentionImpl):
             )
         key_cache = raw[..., :kb].transpose(1, 2)
         v_raw = raw[..., kb:]
-        if self._kv_slot_mode == "fp16":
+        if self._kv_slot_mode == _kv_pack.K8V16:
             value_cache = v_raw.view(torch.float16).transpose(1, 2)
         else:
             value_cache = v_raw.transpose(1, 2)
@@ -1335,7 +1335,7 @@ class Gfx906FAImpl(AttentionImpl):
         kv_cache: torch.Tensor,
         slot_mapping: torch.Tensor,
     ):
-        if self._kv_slot_mode != "off":
+        if self._kv_slot_mode != _kv_pack.K16V16:
             # Packed slot write: K goes straight to q8 (no fp16 K row exists in
             # this layout), V is written by its own writer.
             # int8 and q4 both store V as a packed byte row; the codec differs
@@ -1360,13 +1360,13 @@ class Gfx906FAImpl(AttentionImpl):
                 triton_reshape_and_cache_v_only,
             )
 
-            if self._kv_slot_mode == "int8":
+            if self._kv_slot_mode == _kv_pack.K8V8:
                 gfx906_fa.reshape_and_cache_q8(
                     value.contiguous() if not value.is_contiguous() else value,
                     slot_mapping,
                     value_cache,
                 )
-            elif self._kv_slot_mode == "q4":
+            elif self._kv_slot_mode == _kv_pack.K8V4:
                 gfx906_fa.reshape_and_cache_q4(
                     value.contiguous() if not value.is_contiguous() else value,
                     slot_mapping,
@@ -1488,7 +1488,7 @@ class Gfx906FAImpl(AttentionImpl):
         # Split the fused content axis into (K, V), each
         # [num_blocks, block_size, Hkv, D]. Packed slots split at the K q8 row
         # boundary; the legacy layout splits equal fp16 halves.
-        if self._kv_slot_mode != "off":
+        if self._kv_slot_mode != _kv_pack.K16V16:
             key_cache, value_cache = self._kv_slot_views(kv_cache)
             self._k_cache_q8 = key_cache
         else:

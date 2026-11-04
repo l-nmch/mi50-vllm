@@ -1,23 +1,17 @@
 """Packed KV-slot layout for gfx906_fa — our own format, versioned and explicit.
 
-A packed slot stores one KV head's K and V for one token contiguously, so the
-allocator sizes the cache from a byte count instead of an fp16 tensor shape.
+Slot names state the K/V bit widths directly, so the flag says what it costs:
 
-Layout v1 (per token, per KV head):
+    k16v16  legacy fused fp16 row, K and V both fp16     1024 B per head/token
+    k8v16   K packed q8_0 + V fp16                        784 B
+    k8v8    K packed q8_0 + V int8 q8_0                   544 B
+    k8v4    K packed q8_0 + V q4_0                        416 B
 
-    offset 0                  K q8_0 row   (D//32)*34 bytes   (always q8)
-    offset (D//32)*34         V row        mode dependent:
-                                             fp16 -> D*2
-                                             int8 -> (D//32)*34
-                                             q4   -> (D//32)*18
+K is always q8_0: 32 int8 values plus one fp16 scale per block, which matches the
+kernel's existing q8 cache view. V is selected by GFX906_FA_KV_SLOT.
 
-K is always q8_0: 32 int8 values plus one fp16 scale per block, which matches
-the kernel's existing q8 cache view. V's codec is selected by GFX906_FA_KV_SLOT:
-
-    off   (default) legacy fused fp16 row, K and V both fp16 halves
-    fp16  K packed q8 + V fp16        -> (D//32)*34 + D*2      per head/token
-    int8  K packed q8 + V int8 q8_0   -> (D//32)*34*2
-    q4    K packed q8 + V q4_0        -> (D//32)*34 + (D//32)*18
+Legacy names are still accepted and normalised, so older launchers keep working:
+    off -> k16v16, fp16 -> k8v16, int8 -> k8v8, q4 -> k8v4
 
 KV_FORMAT_VERSION is part of the cache identity: transfer headers and on-disk KV
 snapshots must carry it, so a packed block is never read as fp16 by an engine
@@ -26,42 +20,91 @@ that does not share this layout.
 
 from __future__ import annotations
 
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 KV_FORMAT_VERSION = 1
 
-_MODES = ("off", "fp16", "int8", "q4")
+K16V16 = "k16v16"
+K8V16 = "k8v16"
+K8V8 = "k8v8"
+K8V4 = "k8v4"
+
+_MODES = (K16V16, K8V16, K8V8, K8V4)
+
+_ALIASES = {
+    "off": K16V16,
+    "fp16": K8V16,
+    "int8": K8V8,
+    "q4": K8V4,
+    "": K16V16,
+}
+
+_warned = [False]
 
 
-def slot_mode() -> str:
-    """Active packed-slot mode ('off' keeps the legacy fused fp16 row)."""
-    mode = os.environ.get("GFX906_FA_KV_SLOT", "off").strip().lower()
+def normalize_slot(raw):
+    """Map a user-supplied slot name onto a canonical k<key>v<value> name."""
+    mode = (raw or K16V16).strip().lower()
+    if mode in _ALIASES:
+        canonical = _ALIASES[mode]
+        if canonical != mode and not _warned[0]:
+            _warned[0] = True
+            logger.warning(
+                "GFX906_FA_KV_SLOT=%r is a legacy alias; use %r "
+                "(k = key bits, v = value bits)",
+                mode,
+                canonical,
+            )
+        return canonical
     if mode not in _MODES:
         raise ValueError(
-            f"GFX906_FA_KV_SLOT={mode!r}; expected one of {_MODES}"
+            "GFX906_FA_KV_SLOT=%r; expected one of %s "
+            "(legacy aliases still accepted: %s)"
+            % (mode, _MODES, tuple(k for k in _ALIASES if k))
         )
     return mode
 
 
-def enabled(mode: str | None = None) -> bool:
-    return (slot_mode() if mode is None else mode) != "off"
+def slot_mode():
+    """Active slot mode; k16v16 keeps the legacy fused fp16 row."""
+    return normalize_slot(os.environ.get("GFX906_FA_KV_SLOT", K16V16))
 
 
-def k_row_bytes(head_size: int) -> int:
+def enabled(mode=None):
+    return (slot_mode() if mode is None else normalize_slot(mode)) != K16V16
+
+
+def k_row_bytes(head_size):
     """q8_0 row: 32 values + fp16 scale per block."""
     return (head_size // 32) * 34
 
 
-def v_row_bytes(head_size: int, mode: str) -> int:
-    if mode == "fp16":
+def v_bits(mode):
+    """Bits per V value as the kernel expects them."""
+    mode = normalize_slot(mode)
+    if mode == K8V16:
+        return 16
+    if mode == K8V8:
+        return 8
+    if mode == K8V4:
+        return 4
+    return 16
+
+
+def v_row_bytes(head_size, mode):
+    mode = normalize_slot(mode)
+    if mode == K8V16:
         return head_size * 2
-    if mode == "int8":
+    if mode == K8V8:
         return (head_size // 32) * 34
-    if mode == "q4":
+    if mode == K8V4:
         return (head_size // 32) * 18
-    raise ValueError(f"no V row size for mode {mode!r}")
+    raise ValueError("no packed V row size for legacy mode %r" % (mode,))
 
 
-def slot_bytes(head_size: int, mode: str) -> int:
+def slot_bytes(head_size, mode):
     """Bytes per (token, KV head) for the given mode."""
     return k_row_bytes(head_size) + v_row_bytes(head_size, mode)

@@ -34,6 +34,8 @@ import time as _time
 
 import torch
 
+from vllm.gfx906_fa import kv_pack as _kv_pack
+
 try:
     from vllm import _gfx906_fa_C as gfx906_fa
 except ImportError:
@@ -713,7 +715,7 @@ def forward_paged(
             k_out=k_exact, v_out=v_exact,
             kv_start=kv_start_tensor,
             value_cache_q8=_v_q8,
-            v_bits=(4 if _os.environ.get("GFX906_FA_KV_SLOT", "off") == "q4" else 8),
+            v_bits=_kv_pack.v_bits(_kv_pack.slot_mode()),
         )
         # K_q8: [B, Hkv, Sk_pad, bytes]; V_bhsd: [B, Hkv, Sk_pad, D] — уже padded.
         if _DOUBLE_CHECK and kv_start_tensor is None:
