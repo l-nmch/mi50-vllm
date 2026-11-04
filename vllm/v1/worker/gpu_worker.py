@@ -711,8 +711,21 @@ class Worker(WorkerBase):
                 #     resident"; expected <= 1 retired) because the target
                 #     and draft attention geometries differ in width; both
                 #     are live during the capture sequence.
+                # Scheduling concurrency and long-context reservation are different
+                # questions: max_num_seqs is how many requests may run at once, while the
+                # gather working set only has to cover the number of SIMULTANEOUS
+                # max-context streams we promise. Pin the latter with
+                # GFX906_FA_GATHER_MAX_SEQS so raising slots for small sessions does not
+                # inflate the reserve and shrink the KV pool.
+                _gather_seqs = int(
+                    os.environ.get(
+                        "GFX906_FA_GATHER_MAX_SEQS",
+                        self.scheduler_config.max_num_seqs,
+                    )
+                    or self.scheduler_config.max_num_seqs
+                )
                 fa_reserve = 2 * Gfx906FAImpl.gather_reserve_bytes(
-                    num_seqs=self.scheduler_config.max_num_seqs,
+                    num_seqs=_gather_seqs,
                     max_model_len=self.model_config.max_model_len,
                 )
                 # (b) small, documented platform reserves the profile cannot
@@ -763,6 +776,37 @@ class Worker(WorkerBase):
                     quant_scratch = int(
                         os.environ.get("VLLM_GFX906_KV_QUANT_SCRATCH_BYTES", 0)
                     )
+                # ---- gfx906 KV sizing: measured, not assumed ----------------------
+                # (a) CUDA-graph reserve: use upstream's own measured estimate
+                #     (profile_cudagraph_memory(); VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS
+                #     defaults on). Falls back to the unused (1 - util) margin, which is the
+                #     same quantity upstream's util-budget formula implicitly provides.
+                _cudagraph_measured = int(getattr(self, "cudagraph_memory_estimate", 0))
+                if _cudagraph_measured > 0:
+                    _capture_default = _cudagraph_measured
+                    _capture_source = "measured(profile_cudagraph_memory)"
+                else:
+                    _capture_default = int(
+                        getattr(self.init_snapshot, "total_memory", 0)
+                        * max(0.0, 1.0 - float(self.cache_config.gpu_memory_utilization))
+                    )
+                    _capture_source = "util-margin fallback"
+                capture_reserve = int(
+                    os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES", str(_capture_default))
+                )
+                # (b) GPTQ temp_dq: lazy, allocates out of the same post-pool slack; upstream
+                #     reserves nothing for it. Keep the knob but default to zero.
+                quant_scratch = int(
+                    os.environ.get("VLLM_GFX906_KV_QUANT_SCRATCH_BYTES", "0")
+                )
+                logger.info(
+                    "gfx906 KV provenance: capture_reserve=%d B (%s), quant_scratch=%d B, "
+                    "fa_reserve=%d B, platform=%d B, fragmentation=%d B",
+                    capture_reserve, _capture_source, quant_scratch,
+                    int(fa_reserve), int(platform_reserve), int(frag_reserve),
+                )
+                # -------------------------------------------------------------------
+
                 available_physical = max(
                     total_now
                     - fa_reserve
@@ -1739,3 +1783,213 @@ def init_worker_distributed_environment(
     # Init ec connector here before KV caches init
     # NOTE: We do not init KV caches for Encoder-only instance in EPD disagg mode
     ensure_ec_transfer_initialized(vllm_config)
+
+
+# ======================================================================================
+# PLE CPU offload — ported from leapdragon/vllm-rdna2-qwen (2026-10-30).
+# APPEND-ONLY: the four methods below are verbatim from the reference (dedented), and the
+# class/wrapper surgery is here so the original file body is untouched.
+#
+# Port notes:
+#   * reference uses `self.parallel_config._ple_offload_ipc_path`; we call `ensure_ipc_path(...)`
+#     because this build does not add that dataclass field.
+#   * reference reads `envs.VLLM_PLE_CPU_OFFLOAD`; `ensure_envs()` installs the attribute on the live
+#     module because this build's envs.py does not define it.
+#   * ordering reproduced from their multiproc_executor: spawn -> load_model -> _setup_ple_offload -> wait.
+#     Doing it inside load_model() means the executor needs no patch.
+# ======================================================================================
+from vllm.v1.ple_offload import ensure_envs, ensure_ipc_path  # noqa: E402
+
+ensure_envs()
+
+
+
+# ---- from reference: _has_ple_layers ----
+def _ple_offload_has_ple_layers(self, ) -> bool:
+    """Return whether this model configuration constructs PLE layers."""
+    if not envs.VLLM_PLE_CPU_OFFLOAD:
+        return False
+    text_config = self.model_config.hf_text_config
+    return bool(getattr(text_config, "ple_layer_ids", None))
+
+
+# ---- from reference: _validate_ple_offload_config ----
+def _ple_offload_validate_config(self, ) -> None:
+    """Reject unsupported PLE offload execution modes."""
+    parallel_config = self.parallel_config
+    unsupported = []
+    # ROCm reports device_type "cuda" but is_cuda() is False. The offload
+    # primitives (stream write/wait-value, host register) are bound from
+    # libamdhip64 by vllm.v1.ple_offload.hip_driver and verified working on
+    # gfx1030, so accept CUDA-alike platforms rather than CUDA alone.
+    if not current_platform.is_cuda_alike():
+        unsupported.append(f"device={current_platform.device_type}")
+    if parallel_config.nnodes != 1:
+        unsupported.append(f"nnodes={parallel_config.nnodes}")
+    if parallel_config.data_parallel_backend != "mp":
+        unsupported.append(f"DP backend={parallel_config.data_parallel_backend}")
+    if (
+        parallel_config.data_parallel_size_local
+        != parallel_config.data_parallel_size
+    ):
+        unsupported.append(
+            "non-local DP "
+            f"({parallel_config.data_parallel_size_local}/"
+            f"{parallel_config.data_parallel_size} local ranks)"
+        )
+    if parallel_config.pipeline_parallel_size != 1:
+        unsupported.append(f"PP={parallel_config.pipeline_parallel_size}")
+    if parallel_config.prefill_context_parallel_size != 1:
+        unsupported.append(f"PCP={parallel_config.prefill_context_parallel_size}")
+    if parallel_config.decode_context_parallel_size != 1:
+        unsupported.append(f"DCP={parallel_config.decode_context_parallel_size}")
+    if parallel_config.use_ubatching:
+        unsupported.append("ubatching/DBO")
+    if self.model_config.architecture not in {
+        "Qwen4ExpForCausalLM",
+        "Qwen4ExpForConditionalGeneration",
+    }:
+        unsupported.append("architecture")
+    if self.vllm_config.weight_transfer_config is not None:
+        unsupported.append("weight transfer")
+
+    if unsupported:
+        raise ValueError(
+            "VLLM_PLE_CPU_OFFLOAD does not support the requested "
+            "configuration. Unsupported settings: "
+            f"{', '.join(unsupported)}"
+        )
+
+
+# ---- from reference: spawn_ple_offload ----
+def _ple_offload_spawn(self, ) -> None:
+    """Spawn one node-local PLE CPU worker from DP0/TP0."""
+    if (
+        not self._ple_offload_enabled
+        or self.rank != 0
+        or self.parallel_config.data_parallel_rank != 0
+    ):
+        return
+
+    from vllm.v1.ple_offload.worker import PleOffloadWorker
+
+    ipc_addr = ensure_ipc_path(self.parallel_config)
+    if not ipc_addr:
+        raise RuntimeError("PLE offload IPC address was not initialized")
+    dp_size = self.parallel_config.data_parallel_size
+    tp_size = self.parallel_config.tensor_parallel_size
+    num_workers = dp_size * tp_size
+    logger.info(
+        "PleOffload: spawning worker "
+        "(rank=%d, local_rank=%d, dp_size=%d, tp_size=%d, "
+        "num_workers=%d, ipc_addr=%s).",
+        self.rank,
+        self.local_rank,
+        dp_size,
+        tp_size,
+        num_workers,
+        ipc_addr,
+    )
+    self._ple_offload_worker_handle = PleOffloadWorker.make_process(
+        self.vllm_config,
+        num_workers,
+        ipc_addr,
+    )
+
+
+# ---- from reference: wait_ple_offload_ready ----
+def _ple_offload_wait_ready(self, ) -> None:
+    """Wait until weights and every TP registration are ready."""
+    if self._ple_offload_worker_handle is None:
+        return
+
+    from vllm.v1.ple_offload.worker import PleOffloadWorker
+
+    PleOffloadWorker.wait_for_ready(self._ple_offload_worker_handle)
+
+
+
+# ---- attach the ported methods to Worker ------------------------------------------
+Worker._has_ple_layers = _ple_offload_has_ple_layers
+Worker._validate_ple_offload_config = _ple_offload_validate_config
+Worker.wait_ple_offload_ready = _ple_offload_wait_ready
+
+Worker.spawn_ple_offload = _ple_offload_spawn
+
+
+def _ple_offload_wrapped_init(orig_init):
+    def __init__(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        try:
+            self._ple_offload_worker_handle = None
+            self._ple_offload_enabled = self._has_ple_layers()
+            if self._ple_offload_enabled:
+                self._validate_ple_offload_config()
+        except Exception:
+            # never let bookkeeping break a normal boot
+            self._ple_offload_worker_handle = None
+            self._ple_offload_enabled = False
+            raise
+
+    return __init__
+
+
+def _ple_offload_wrapped_load_model(orig):
+    def load_model(self, *args, **kwargs):
+        enabled = bool(getattr(self, "_ple_offload_enabled", False))
+        if not enabled:
+            return orig(self, *args, **kwargs)
+
+        # 1. sidecar must exist before model loading constructs the PLE placeholders
+        ensure_ipc_path(self.parallel_config)
+        self.spawn_ple_offload()
+
+        out = orig(self, *args, **kwargs)
+
+        # 2. the model runner registers the CUDA buffers the sidecar will write into
+        addr = ensure_ipc_path(self.parallel_config)
+        try:
+            self.model_runner._setup_ple_offload(addr)
+        except AttributeError:
+            logger.error(
+                "PleOffload: model_runner has no _setup_ple_offload -- the model_runner.py patch is missing; "
+                "disabling offload and continuing on the stock path"
+            )
+            self._ple_offload_enabled = False
+            return out
+
+        # 3. wait for weights + all TP registrations
+        self.wait_ple_offload_ready()
+        return out
+
+    return load_model
+
+
+def _ple_offload_wrapped_reload(orig):
+    def reload_weights(self, *args, **kwargs):
+        if getattr(self, "_ple_offload_enabled", False):
+            raise NotImplementedError("Weight reload is not supported with PLE CPU offload")
+        return orig(self, *args, **kwargs)
+
+    return reload_weights
+
+
+def _ple_offload_wrapped_shutdown(orig):
+    def shutdown(self, *args, **kwargs):
+        handle = getattr(self, "_ple_offload_worker_handle", None)
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:
+                pass
+            self._ple_offload_worker_handle = None
+        return orig(self, *args, **kwargs)
+
+    return shutdown
+
+
+Worker.__init__ = _ple_offload_wrapped_init(Worker.__init__)
+Worker.load_model = _ple_offload_wrapped_load_model(Worker.load_model)
+Worker.reload_weights = _ple_offload_wrapped_reload(Worker.reload_weights)
+if hasattr(Worker, "shutdown"):
+    Worker.shutdown = _ple_offload_wrapped_shutdown(Worker.shutdown)

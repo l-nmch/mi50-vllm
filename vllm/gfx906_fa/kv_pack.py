@@ -10,8 +10,11 @@ Slot names state the K/V bit widths directly, so the flag says what it costs:
 K is always q8_0: 32 int8 values plus one fp16 scale per block, which matches the
 kernel's existing q8 cache view. V is selected by GFX906_FA_KV_SLOT.
 
-Legacy names are still accepted and normalised, so older launchers keep working:
-    off -> k16v16, fp16 -> k8v16, int8 -> k8v8, q4 -> k8v4
+Default (flag unset or empty) = k16v16, i.e. "off": the legacy fused fp16 row.
+That keeps a missing flag from silently changing numerics or capacity.
+
+Legacy names are still accepted and normalised: off -> k16v16, fp16 -> k8v16,
+int8 -> k8v8, q4 -> k8v4. k16v16 may also be given explicitly.
 
 KV_FORMAT_VERSION is part of the cache identity: transfer headers and on-disk KV
 snapshots must carry it, so a packed block is never read as fp16 by an engine
@@ -69,8 +72,16 @@ def normalize_slot(raw):
 
 
 def slot_mode():
-    """Active slot mode; k16v16 keeps the legacy fused fp16 row."""
-    return normalize_slot(os.environ.get("GFX906_FA_KV_SLOT", K16V16))
+    """Active slot mode.
+
+    Unset or empty means "off" (k16v16, the legacy fused fp16 row) — a missing flag
+    must not silently change numerics or capacity. Every mode is still selectable by
+    name: k16v16 / k8v16 / k8v8 / k8v4, plus the legacy words off / fp16 / int8 / q4.
+    """
+    raw = os.environ.get("GFX906_FA_KV_SLOT")
+    if raw is None or not raw.strip():
+        return K16V16
+    return normalize_slot(raw)
 
 
 def enabled(mode=None):
