@@ -1118,7 +1118,22 @@ class RocmPlatform(Platform):
     @with_amdsmi_context
     def is_fully_connected(cls, physical_device_ids: list[int]) -> bool:
         """Query if the set of gpus are fully connected by xgmi (1 hop)."""
-        handles = [amdsmi_get_processor_handles()[i] for i in physical_device_ids]
+        _all_handles = amdsmi_get_processor_handles()
+        # Guard (2026-11-04): a container whose amdsmi view is shorter than vLLM's device ids used
+        # to raise IndexError here and take every worker down. XGMI detection is advisory, so warn
+        # and report "not fully connected" instead of crashing.
+        _need = max(physical_device_ids, default=-1) + 1
+        if _need > len(_all_handles):
+            logger.warning(
+                "amdsmi reports %d GPU handle(s) but vLLM asked for device ids %s; "
+                "assuming no XGMI and disabling the XGMI fast path. Check that the container "
+                "sees all GPUs (/dev/kfd, /dev/dri, render group) and that HIP_VISIBLE_DEVICES "
+                "is unset or consistent.",
+                len(_all_handles),
+                physical_device_ids,
+            )
+            return False
+        handles = [_all_handles[i] for i in physical_device_ids]
         for i, handle in enumerate(handles):
             for j, peer_handle in enumerate(handles):
                 if i < j:
@@ -1356,6 +1371,11 @@ class RocmPlatform(Platform):
     @classmethod
     def use_custom_allreduce(cls) -> bool:
         # We only enable custom allreduce for MI300 series
+        # MI50 fork: gfx906 has no custom allreduce of its own, but the purpose-built PCIe-P2P
+        # collective (libcar3) is selected at the CudaCommunicator seam when VLLM_MI50_CAR=1.
+        import os as _os  # MI50 CAR: allow gfx906 through the platform gate
+        if _os.environ.get("VLLM_MI50_CAR", "0") == "1" and "gfx906" in _GCN_ARCH:
+            return True
         return any(gfx in _GCN_ARCH for gfx in ["gfx94", "gfx95"])
 
     @classmethod
