@@ -2886,13 +2886,7 @@ class Scheduler(SchedulerInterface):
         )
         num_running, num_waiting = self.get_request_counts()
         num_deferred = len(self.deferred_waiting)
-        prefill_progress = [
-            (r.request_id[:8], int(r.num_computed_tokens), int(r.num_prompt_tokens))
-            for r in self.running
-            if int(r.num_computed_tokens) < int(r.num_prompt_tokens)
-        ][:4] or None
         return SchedulerStats(
-            prefill_progress=prefill_progress,
             num_running_reqs=num_running,
             num_waiting_reqs=num_waiting - num_deferred,
             num_skipped_waiting_reqs=num_deferred,
@@ -3151,17 +3145,35 @@ class Scheduler(SchedulerInterface):
         # KV Connector:: update recv and send status from last step.
         for req_id in kv_connector_output.finished_recving or ():
             logger.debug("Finished recving KV transfer for request %s", req_id)
-            assert req_id in self.requests
-            req = self.requests[req_id]
+            # TOLERANT (gfx906 fork): a connector or router may report completion for a request
+            # this scheduler no longer tracks (finished, aborted, or never admitted). Dropping the
+            # stray completion is correct; asserting kills the whole engine.
+            req = self.requests.get(req_id)
+            if req is None:
+                logger.warning(
+                    "KV recv finished for unknown request %s - ignoring "
+                    "(connector/router id mismatch, not fatal)", req_id,
+                )
+                continue
             if req.status == RequestStatus.WAITING_FOR_REMOTE_KVS:
                 self.finished_recving_kv_req_ids.add(req_id)
+            elif RequestStatus.is_finished(req.status):
+                self._free_blocks(req)
             else:
-                assert RequestStatus.is_finished(req.status)
-                self._free_blocks(self.requests[req_id])
+                logger.warning(
+                    "KV recv finished for request %s in unexpected status %s - ignoring",
+                    req_id, req.status,
+                )
         for req_id in kv_connector_output.finished_sending or ():
             logger.debug("Finished sending KV transfer for request %s", req_id)
-            assert req_id in self.requests
-            self._free_blocks(self.requests[req_id])
+            req = self.requests.get(req_id)
+            if req is None:
+                logger.warning(
+                    "KV send finished for unknown request %s - ignoring "
+                    "(connector/router id mismatch, not fatal)", req_id,
+                )
+                continue
+            self._free_blocks(req)
 
     def _update_requests_with_invalid_blocks(
         self,
