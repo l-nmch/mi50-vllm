@@ -9,7 +9,7 @@ Layout v1 (per token, per KV head):
     offset (D//32)*34         V row        mode dependent:
                                              fp16 -> D*2
                                              int8 -> (D//32)*34
-                                             q4   -> (D//32)*18  (planned)
+                                             q4   -> (D//32)*18
 
 K is always q8_0: 32 int8 values plus one fp16 scale per block, which matches
 the kernel's existing q8 cache view. V's codec is selected by GFX906_FA_KV_SLOT:
@@ -17,7 +17,7 @@ the kernel's existing q8 cache view. V's codec is selected by GFX906_FA_KV_SLOT:
     off   (default) legacy fused fp16 row, K and V both fp16 halves
     fp16  K packed q8 + V fp16        -> (D//32)*34 + D*2      per head/token
     int8  K packed q8 + V int8 q8_0   -> (D//32)*34*2
-    q4    K packed q8 + V q4_0        -> (D//32)*34 + (D//32)*18   (not yet wired)
+    q4    K packed q8 + V q4_0        -> (D//32)*34 + (D//32)*18
 
 KV_FORMAT_VERSION is part of the cache identity: transfer headers and on-disk KV
 snapshots must carry it, so a packed block is never read as fp16 by an engine
