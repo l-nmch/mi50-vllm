@@ -1,0 +1,41 @@
+# 1.42-mc0314 — overlay on 1.39-kv-multikv
+#
+# Rebuilds the currently-running v31-dflash:1.42-mc0314 from this repo.
+# The originally-deployed image was built ad-hoc on 2026-11-04/09 (docker
+# history): re-COPY of six vllm files from the then-current repo tree,
+# mooncake 0.3.14, numactl, and two p2p-tools files. A full 31k-file
+# manifest diff of 1.39-kv-multikv vs 1.42-mc0314 confirms that is the
+# entire delta (vllm + mooncake package trees byte-compared).
+#
+#   docker build -f Dockerfile.mc0314 -t v31-dflash:1.42-mc0314 .
+
+FROM v31-dflash:1.39-kv-multikv
+
+# Six-file refresh to the committed repo state (gpu_worker.py and
+# gfx906_fa_backend.py carry the prealloc-gather work that was only in
+# the image until the 2026-11-13 commit; the other four were already in
+# 1.39-kv-multikv at older revisions):
+COPY vllm/v1/worker/gpu_worker.py          /usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu_worker.py
+COPY vllm/gfx906_fa/gfx906_fa_backend.py   /usr/local/lib/python3.12/dist-packages/vllm/gfx906_fa/gfx906_fa_backend.py
+COPY vllm/gfx906_fa/gfx906_fa_paged.py    /usr/local/lib/python3.12/dist-packages/vllm/gfx906_fa/gfx906_fa_paged.py
+COPY vllm/gfx906_fa/kv_pack.py            /usr/local/lib/python3.12/dist-packages/vllm/gfx906_fa/kv_pack.py
+COPY vllm/v1/core/sched/scheduler.py      /usr/local/lib/python3.12/dist-packages/vllm/v1/core/sched/scheduler.py
+COPY vllm/platforms/rocm.py               /usr/local/lib/python3.12/dist-packages/vllm/platforms/rocm.py
+
+# p2p-tools snapshot (vendored in docker/mc0314/ — see its README):
+COPY docker/mc0314/mooncake.json /mc/mooncake.json
+COPY docker/mc0314/proxy.py      /proxy.py
+
+RUN apt-get update && apt-get install -y --no-install-recommends numactl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir "mooncake-transfer-engine-rocm==0.3.14"
+
+RUN python3 -m py_compile \
+    /usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu_worker.py \
+    /usr/local/lib/python3.12/dist-packages/vllm/gfx906_fa/gfx906_fa_backend.py \
+    /usr/local/lib/python3.12/dist-packages/vllm/gfx906_fa/gfx906_fa_paged.py \
+    /usr/local/lib/python3.12/dist-packages/vllm/gfx906_fa/kv_pack.py \
+    /usr/local/lib/python3.12/dist-packages/vllm/v1/core/sched/scheduler.py \
+    /usr/local/lib/python3.12/dist-packages/vllm/platforms/rocm.py \
+    /proxy.py

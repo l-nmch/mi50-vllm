@@ -954,6 +954,28 @@ class Gfx906FAImpl(AttentionImpl):
     # sized, from the (1 - gpu_memory_utilization) headroom.
     # ------------------------------------------------------------------
     @classmethod
+    def preallocate_gather(cls, num_seqs: int, max_model_len: int, device) -> int:
+        """Allocate the gather working set ONCE at the maximum shape.
+
+        After this, _ensure_gather_buffers() always takes its reuse branch
+        (shape[0] >= num_seqs and shape[2] >= Sk_pad), so no request can trigger a second
+        generation. The sizer reserves exactly one generation, so that reserve is now
+        sufficient instead of being half of what the growth path needed.
+        """
+        nkv, hd, _nheads = _FA_GATHER_GEOM
+        if nkv <= 0 or hd <= 0 or num_seqs <= 0 or max_model_len <= 0:
+            return 0
+        bpr = (hd // 32) * 34
+        cls._k_gather_buf = torch.empty(
+            (num_seqs, nkv, max_model_len, bpr), dtype=torch.uint8, device=device
+        )
+        cls._v_gather_buf = torch.empty(
+            (num_seqs, nkv, max_model_len, hd), dtype=torch.float16, device=device
+        )
+        cls._gather_buf_captured = False
+        return int(cls._k_gather_buf.numel() + cls._v_gather_buf.numel() * 2)
+
+    @classmethod
     def gather_reserve_bytes(
         cls,
         num_seqs: int,

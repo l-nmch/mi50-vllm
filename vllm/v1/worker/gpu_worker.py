@@ -724,10 +724,16 @@ class Worker(WorkerBase):
                     )
                     or self.scheduler_config.max_num_seqs
                 )
-                fa_reserve = 2 * Gfx906FAImpl.gather_reserve_bytes(
+                # One generation, not two: with preallocation on (the default) the buffer is
+                # allocated at full size at boot and _ensure_gather_buffers always reuses it, so
+                # the 2x growth transient this used to cover no longer exists. Leaving the 2x in
+                # place withheld ~1.5 GiB/card that nothing ever allocated ("only using 28 GB").
+                _prealloc_on = os.environ.get("GFX906_FA_PREALLOC_GATHER", "1") != "0"
+                _gen = Gfx906FAImpl.gather_reserve_bytes(
                     num_seqs=_gather_seqs,
                     max_model_len=self.model_config.max_model_len,
                 )
+                fa_reserve = _gen if _prealloc_on else 2 * _gen
                 # (b) small, documented platform reserves the profile cannot
                 #     see: the container/ROCm context baseline plus allocator
                 #     fragmentation. The legacy manual safety knob remains an
@@ -782,17 +788,50 @@ class Worker(WorkerBase):
                 #     defaults on). Falls back to the unused (1 - util) margin, which is the
                 #     same quantity upstream's util-budget formula implicitly provides.
                 _cudagraph_measured = int(getattr(self, "cudagraph_memory_estimate", 0))
+                # The upstream estimator cannot answer at sizing time: it needs the cudagraph
+                # capture descriptors, which are derived from the KV cache config that does not
+                # exist yet. So: measure ONCE at capture (below), persist it keyed by everything
+                # that changes the shape count, and reuse it on the next boot. Until a config
+                # has been measured once, hold back a conservative floor instead of a guess.
+                import json as _json
+
+                def _cg_key_of(self):
+                    return "%s|seqs=%d|mode=%s" % (
+                        getattr(self.model_config, "model", ""),
+                        int(self.scheduler_config.max_num_seqs),
+                        str(getattr(self.vllm_config.compilation_config.cudagraph_mode, "name", "?")),
+                    )
+
+                _cg_key = _cg_key_of(self)
+                _cg_path = os.path.join(
+                    os.environ.get("VLLM_CACHE_ROOT", "/tmp"), "gfx906_cudagraph_reserve.json"
+                )
+                _cg_persisted = 0
+                try:
+                    with open(_cg_path) as _fh:
+                        _cg_d = _json.load(_fh)
+                    if _cg_d.get("key") == _cg_key:
+                        _cg_persisted = int(_cg_d.get("bytes", 0))
+                except Exception:
+                    _cg_persisted = 0
+
                 if _cudagraph_measured > 0:
                     _capture_default = _cudagraph_measured
                     _capture_source = "measured(profile_cudagraph_memory)"
+                elif _cg_persisted > 0:
+                    _capture_default = _cg_persisted
+                    _capture_source = "measured-persisted [%s]" % _cg_key
                 else:
-                    _capture_default = int(
-                        getattr(self.init_snapshot, "total_memory", 0)
-                        * max(0.0, 1.0 - float(self.cache_config.gpu_memory_utilization))
+                    _capture_default = max(
+                        int(
+                            getattr(self.init_snapshot, "total_memory", 0)
+                            * max(0.0, 1.0 - float(self.cache_config.gpu_memory_utilization))
+                        ),
+                        4 << 30,  # unmeasured: never gamble the pool on a shape-count guess
                     )
-                    _capture_source = "util-margin fallback"
+                    _capture_source = "CONSERVATIVE floor (unmeasured config; measured this boot)"
                 capture_reserve = int(
-                    os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES", str(_capture_default))
+                    os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES") or _capture_default
                 )
                 # (b) GPTQ temp_dq: lazy, allocates out of the same post-pool slack; upstream
                 #     reserves nothing for it. Keep the knob but default to zero.
@@ -807,15 +846,32 @@ class Worker(WorkerBase):
                 )
                 # -------------------------------------------------------------------
 
+                # BUDGET-DRIVEN (2026-11-04): the user's gpu_memory_utilization IS the cap.
+                # Everything below is subtracted from that budget, not from the device total, and
+                # platform/fragmentation are no longer deducted on top (they live inside the
+                # (1 - util) margin). Set GMU=0.95 -> the pool fills to 95 % of the card.
+                _util = float(self.cache_config.gpu_memory_utilization)
+                _budget = int(total_now * _util)
+                _kvsplit_reserve = int(
+                    os.environ.get("GFX906_FA_KVSPLIT_MAX_BYTES", str(512 * 1024 * 1024))
+                    or (512 * 1024 * 1024)
+                )
                 available_physical = max(
-                    total_now
+                    _budget
+                    - real_consumed
                     - fa_reserve
-                    - platform_reserve
-                    - frag_reserve
                     - capture_reserve
                     - quant_scratch
-                    - real_consumed,
+                    - _kvsplit_reserve
+                    - int(os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", "0") or 0),
                     0,
+                )
+                logger.info(
+                    "gfx906 KV sizing: budget-driven (util=%.3f -> %.2f GiB); "
+                    "budget - weights - gather - capture - kvsplit - safety = %.2f GiB pool",
+                    _util,
+                    _budget / (1 << 30),
+                    available_physical / (1 << 30),
                 )
                 available = min(available, available_physical)
                 logger.info_once(
@@ -1047,7 +1103,52 @@ class Worker(WorkerBase):
         cuda_graph_memory_bytes = 0
         if not self.model_config.enforce_eager:
             with self._get_cudagraph_capture_context():
+                try:
+                    import torch as _torch
+                    from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl as _FAImpl
+
+                    _gseqs = int(
+                        os.environ.get("GFX906_FA_GATHER_MAX_SEQS")
+                        or self.scheduler_config.max_num_seqs
+                    )
+                    _gbytes = _FAImpl.preallocate_gather(
+                        _gseqs,
+                        int(self.model_config.max_model_len),
+                        _torch.device("cuda", _torch.cuda.current_device()),
+                    )
+                    logger.info(
+                        "gfx906 gather preallocated: %.2f GiB (%d seqs x %d ctx)",
+                        _gbytes / (1 << 30),
+                        _gseqs,
+                        int(self.model_config.max_model_len),
+                    )
+                except Exception as _ge:
+                    logger.warning("gfx906 gather preallocate skipped: %s", _ge)
                 cuda_graph_memory_bytes = self.model_runner.capture_model()
+                try:
+                    import json as _json2
+
+                    _cg_key2 = "%s|seqs=%d|mode=%s" % (
+                        getattr(self.model_config, "model", ""),
+                        int(self.scheduler_config.max_num_seqs),
+                        str(getattr(self.vllm_config.compilation_config.cudagraph_mode, "name", "?")),
+                    )
+                    _cg_path2 = os.path.join(
+                        os.environ.get("VLLM_CACHE_ROOT", "/tmp"),
+                        "gfx906_cudagraph_reserve.json",
+                    )
+                    with open(_cg_path2, "w") as _fh2:
+                        _json2.dump(
+                            {"key": _cg_key2, "bytes": int(cuda_graph_memory_bytes)}, _fh2
+                        )
+                    logger.info(
+                        "gfx906 capture reserve persisted: %d B (%.2f GiB) for %s",
+                        int(cuda_graph_memory_bytes),
+                        cuda_graph_memory_bytes / (1 << 30),
+                        _cg_key2,
+                    )
+                except Exception as _ce:
+                    logger.warning("gfx906: could not persist capture reserve: %s", _ce)
 
         # Compare actual vs estimated CUDA graph memory (if we did profiling)
         if (

@@ -20,6 +20,10 @@ hermesbradgharrison/vllm-gfx906:1.37        (published base — vLLM 0.31 fork, 
                  └── docker/multikv/Dockerfile → v31-dflash:1.39-kv-multikv
                         relaxes vLLM MultiConnector's prom-metrics assert so
                         [MooncakeConnector (HIP transfer) + MooncakeStoreConnector (L1/L2)] can chain
+                         │
+                         └── Dockerfile.mc0314 → v31-dflash:1.42-mc0314   (currently running)
+                                prealloc-gather gpu_worker + gfx906_fa_backend, mooncake 0.3.14,
+                                numactl, vendored p2p proxy files (docker/mc0314/)
 ```
 
 ## 1. Base (published, not built here)
@@ -80,7 +84,21 @@ Why: upstream `MultiConnectorPromMetrics.observe()` asserts that **every** child
 Prometheus metrics. `MooncakeConnector` does not (only `MooncakeStoreConnector` does), so a chained
 deployment kills the engine core on its first request. The patch skips children without metrics.
 
-## 5. Verification (do this after any rebuild)
+## 5. `v31-dflash:1.42-mc0314` — the running image (2026-11-13)
+
+```
+docker build -f Dockerfile.mc0314 -t v31-dflash:1.42-mc0314 .
+```
+
+On top of `1.39-kv-multikv`: refreshes the six vllm files from the repo tree
+(`gpu_worker.py` + `gfx906_fa_backend.py` carry the prealloc-gather work that was
+previously image-only — git blobs `e5745223…` / `713bbec3…`),
+`mooncake-transfer-engine-rocm==0.3.14` + `numactl`, and the two p2p-tools files
+vendored in `docker/mc0314/` (`mooncake.json` → `/mc/mooncake.json`, `proxy.py` →
+`/proxy.py`). A 31k-file manifest diff of the deployed image against 1.39-kv-multikv
+shows this is the complete delta, so a fresh clone rebuilds the running image.
+
+## 6. Verification (do this after any rebuild)
 
 ```bash
 # boots and reports the right image
@@ -96,11 +114,11 @@ docker run --rm --entrypoint python3 v31-dflash:1.39-kv-multikv -c \
 # projects/mi50-turboquant for the exact numbers and the launcher flags.
 ```
 
-## 6. What is NOT in this repo
+## 7. What is NOT in this repo
 
 | item | where it lives |
 |---|---|
 | model weights (W8A8 27B, 70 GiB) | `/srv/models/…` on localhost |
 | PLE int4 table (30 GiB) | `/srv/models/ple-quant-ours/ples_int4` |
-| launchers + proxy (`llama_swap_split_multikv.sh`, `disagg_proxy_health.py`, `split.env`) | `nvme2/src/p2p-tools` (separate repo, Gitea `bradgharrison/p2p-tools`) |
+| launchers + proxy (`llama_swap_split_multikv.sh`, `disagg_proxy_health.py`, `split.env`) | `nvme2/src/p2p-tools` (separate repo, Gitea `bradgharrison/p2p-tools`) — the two image-side p2p files are now vendored in `docker/mc0314/` |
 | llama-swap config | `nvme2/repos/llama-swap` → Gitea `bradgharrison/llama-swap` |
