@@ -17,6 +17,13 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   `VLLM_GFX906_DOT4=0|col|pg`, `VLLM_GFX906_SINGLE_LAYOUT=0`,
   `VLLM_GFX906_DOT4_MIN_M`, `VLLM_GFX906_WEIGHT_RESIDENCY`,
   `VLLM_GFX906_QUANT_PATH`.
+- **int8 KV cache — packed KV slots (q8K/q8V, q8K/q4V)** — K is always
+  q8_0; V selectable as fp16/int8/q4 via slots `k16v16` / `k8v16` / `k8v8` /
+  `k8v4` (416–1024 B per head/token). SHIPPED — prod runs `k8v4`, which is
+  what lets 262k ctx fit (2.42x vs fp16). `GFX906_FA_KV_SLOT` (unset =
+  k16v16; legacy aliases off/fp16/int8/q4). Pending: `k8v8` (q8V) measured
+  NO-GO (slower at 8k–28k ctx); V-side int8 work parked (lane A1);
+  per-layer KV precision (P-KVQ) not built.
 - **CAR (custom all-reduce)** — rework of vLLM's built-in all-reduce path;
   our own all-reduce lib for TP over PCIe. WORK IN PROGRESS, incomplete.
   Opt-in `VLLM_MI50_CAR=1` (currently aborts on this host — prod runs RCCL).
