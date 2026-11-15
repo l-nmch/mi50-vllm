@@ -1,7 +1,9 @@
 # Changes from stock vLLM (v0.31.0)
 
 Fork of upstream vLLM, base tag `v0.31.0`, default branch `gfx906/v0.31.0-dot4`.
-Delta vs stock: 152 files modified, 81 added, 8 removed (2026-11-13).
+Delta vs stock (2026-11-13, re-counted against a fresh upstream clone):
+152 files modified, 84 paths added (~440 files, incl. the `workbench/`,
+`docs/gfx906/`, `bench/` trees), 8 removed (upstream issue templates).
 One line per change: **what it is — status — env var.** Details and
 measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
 
@@ -24,14 +26,26 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   k16v16; legacy aliases off/fp16/int8/q4). Pending: `k8v8` (q8V) measured
   NO-GO (slower at 8k–28k ctx); V-side int8 work parked (lane A1);
   per-layer KV precision (P-KVQ) not built.
+- **TurboQuant KV codec** — q4/int8/fp16 KV compression codec + TurboQuant
+  attention backend and flydsl decode ops; the KV-compression track behind
+  the packed slots above. SHIPPED in-tree; prod KV is the `k8v4` slot.
 - **CAR (custom all-reduce)** — rework of vLLM's built-in all-reduce path;
   our own all-reduce lib for TP over PCIe. WORK IN PROGRESS, incomplete.
   Opt-in `VLLM_MI50_CAR=1` (currently aborts on this host — prod runs RCCL).
 - **MoE W4A16/WNA16 kernels** — gfx906 MoE expert GEMMs + M=1 decode path +
   load-time int4 of the first MoE layer. SHIPPED, default on.
   `VLLM_GFX906_QUANT_LAYER0_MOE=0` kills layer-0 quant.
-- **W4A8 Flash-Next lane** — W4A8 lane-col GEMM for the Flash-Next model.
-  DORMANT — do not switch prod to it without an explicit instruction.
+- **W4A8 (w4a8_lanecol)** — W4A8 col-mode GEMV (int4 weights × int8
+  activations), bit-exact, 1.56–1.70x vs the W8A8 kernel at M=1/2/4;
+  decode-only, capped at M≤4 (MTP gemv_8/16 coredump); the GEMM does not
+  exist. DORMANT — the Flash-Next W4A8 product is parked (2026-11-03) and
+  its W2A8 consumer backlogged. `Dockerfile.13` copies `w4a8_lanecol.so`
+  into the image.
+- **MGK megakernel (0.8B → 27B)** — persistent decode-cycle megakernel
+  (fused GDN conv+recurrent core, MLP int8 ops), env-gated and reversible.
+  PARKED — no measured gain on the 27B rail (the apparent win was older
+  model files, not the rail). `VLLM_GFX906_MGK_GDN` / `_MLP` / `_MODEL` /
+  `_LIB` / `_PROFILE`.
 - **Scheduler/worker prealloc** — long-context FA gather reserve + persisted
   cudagraph-reserve estimator so big-context boots stop OOMing mid-capture.
   SHIPPED (running code). `GFX906_FA_PREALLOC_GATHER`.
@@ -47,6 +61,18 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   (`Dockerfile.kv` → `kv2` → `multikv` → `Dockerfile.mc0314`).
 - **Tests + bench + docs** — the regression gates, bench harness, and the
   devlog record (`docs/gfx906/`). Not part of the installed package.
+
+## In the wiki, not on this branch (no code in this tree)
+
+- **W2A8 Flash-Next (sub-4bit)** — no code yet; blocked on the loader (this
+  image accepts GPTQ 4/8-bit sym only) and on the BF16/FP8 source.
+- **W4A8-27B SmoothQuant goal** — the model-build pipeline (llm-compressor
+  SmoothQuant → GPTQModel GPTQ gs128); no repo code.
+- **PFlash (speculative prefill)** — design complete; prototype not started.
+- **W4A4 dense** — no work done; the rate probe (P3a/P3b) is still OPEN in
+  `docs/gfx906/DEAD-ENDS.md` — nothing may be built before it.
+- **gpu-tuning / host-stack** — host-side (VBIOS/clocks, PCIe P2P, kernel
+  rebuilds); no repo code.
 
 ## Pending issues
 
