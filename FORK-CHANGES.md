@@ -69,6 +69,10 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
 
 ## In the wiki, not on this branch (no code in this tree)
 
+- **W8A8 TP2 split kernels (new lane `w8a8-tp2-split`, spun out 2026-11-15)** —
+  greenfield: fastest-possible PP GEMM (prefill role, mid-M band) + TG GEMV
+  (decode role, M≤8) for the `q27split` 27B; will replace the in-situ dot4
+  col pair. Round-0 expert handoff filed; no kernels built yet.
 - **W2A8 Flash-Next (sub-4bit)** — no code yet; blocked on the loader (this
   image accepts GPTQ 4/8-bit sym only) and on the BF16/FP8 source.
 - **W4A8-27B SmoothQuant goal** — the model-build pipeline (llm-compressor
