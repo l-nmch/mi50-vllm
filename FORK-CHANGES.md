@@ -73,6 +73,9 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   greenfield: fastest-possible PP GEMM (prefill role, mid-M band) + TG GEMV
   (decode role, M≤8) for the `q27split` 27B; will replace the in-situ dot4
   col pair. Round-0 expert handoff filed; no kernels built yet.
+- **Split ops layer (rock-plan T0/T1)** — `split_supervisor.sh`, the boot
+  gate + rollback `deploy.sh`, proxy health/`/health/deep`/status fixes:
+  live in `p2p-tools`/`car-tools` under `patch-stage`, not in this repo.
 - **W2A8 Flash-Next (sub-4bit)** — no code yet; blocked on the loader (this
   image accepts GPTQ 4/8-bit sym only) and on the BF16/FP8 source.
 - **W4A8-27B SmoothQuant goal** — the model-build pipeline (llm-compressor
