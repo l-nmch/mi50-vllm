@@ -26,9 +26,13 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   k16v16; legacy aliases off/fp16/int8/q4). Pending: `k8v8` (q8V) measured
   NO-GO (slower at 8k–28k ctx); V-side int8 work parked (lane A1);
   per-layer KV precision (P-KVQ) not built.
-- **TurboQuant KV codec** — q4/int8/fp16 KV compression codec + TurboQuant
-  attention backend and flydsl decode ops; the KV-compression track behind
-  the packed slots above. SHIPPED in-tree; prod KV is the `k8v4` slot.
+- **TurboQuant KV quant (ported to int8)** — we essentially ported
+  TurboQuant to this card: gfx906 has no FP8, so K stays q8_0 (no K
+  rotation — upstream rotates K only because FP8 E4M3 forced it) and the
+  rotation/compression moves to V (int8 / q4). The in-tree `turboquant_*`
+  attention backend + presets are that port; its output is the packed KV
+  slots above (prod runs `k8v4`, 2.46x). SHIPPED. Pending: the fork's own
+  `turboquant_k8v4` preset still fails at init (lane R1–R3).
 - **CAR (custom all-reduce)** — rework of vLLM's built-in all-reduce path;
   our own all-reduce lib for TP over PCIe. WORK IN PROGRESS, incomplete.
   Opt-in `VLLM_MI50_CAR=1` (currently aborts on this host — prod runs RCCL).
