@@ -23,7 +23,8 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   q8_0; V selectable as fp16/int8/q4 via slots `k16v16` / `k8v16` / `k8v8` /
   `k8v4` (416–1024 B per head/token). SHIPPED — prod runs `k8v4`, which is
   what lets 262k ctx fit (2.42x vs fp16). `GFX906_FA_KV_SLOT` (unset =
-  k16v16; legacy aliases off/fp16/int8/q4). Pending: `k8v8` (q8V) measured
+  k16v16; legacy aliases off/fp16/int8/q4); V-side int8 build switch
+  `GFX906_FA_INT8_KV_V=1` (OFF by default). Pending: `k8v8` (q8V) measured
   NO-GO (slower at 8k–28k ctx); V-side int8 work parked (lane A1);
   per-layer KV precision (P-KVQ) not built.
 - **TurboQuant KV quant (ported to int8)** — we essentially ported
