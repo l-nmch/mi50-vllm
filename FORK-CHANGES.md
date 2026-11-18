@@ -69,6 +69,20 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
 
 ## In the wiki, not on this branch (no code in this tree)
 
+- **`bench/dot4_serve/dot4_gemv.cu` — TP-independent GEMV improvement (2026-11-18).** Two dispatch changes,
+  both bit-exact (int32 accumulation is order-independent) and both measured on silicon (3 cards × 3 legs ×
+  5 reps, prod held, rotated first-measured order):
+  1. **M-specialised templates**: the old dispatch sent M=2 and M=4 into the `<8,W>` template, executing 6 / 4
+     dead rows of dot4 work. `<2,W>` and `<4,W>` are now instantiated and selected by the smallest power of two.
+     Measured 1.02–1.24× per op at M=2/3/4; **0.94–1.48 ms/step** (1.8–2.9 % of a 52 ms decode step).
+  2. **Interleaved K at M in (2,4] and N >= 4096**: wave w walks chunks w, w+W, w+2W, … instead of a contiguous
+     slab. Measured 6–12 % on gdn_out/o_proj/down at M=4 (TP2) and 3–24 % at TP4. **Guarded at N >= 4096**: TP4's
+     qkv is N=2048 (32 blocks) where the interleaved order measured **0.83× — 17 % slower** — and the guard is
+     inert for TP1/TP2 (smallest N = 4096).
+  Correctness: **48/48 cells bit-exact** (6 shapes × M=1..8, covering the `Mact` clamp paths) on three cards;
+  `dot4_gemv_template_id(M,N)` is exported so CI/boot can assert the dispatch table (a mis-routed M=8 would be a
+  silent ~30 % regression that a numerical test cannot see). Source sha256 `eeb63842…`.
+  NOT yet deployed: prod still runs the 2026-10-21 `.so`.
 - **W8A8 TP2 split kernels (new lane `w8a8-tp2-split`, spun out 2026-11-15)** —
   greenfield: fastest-possible PP GEMM (prefill role, mid-M band) + TG GEMV
   (decode role, M≤8) for the `q27split` 27B; will replace the in-situ dot4
