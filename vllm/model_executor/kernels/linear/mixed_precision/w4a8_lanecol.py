@@ -7,13 +7,20 @@
 # BYTE-IDENTICAL to stock. The W8A8 path (uint8b128) never reaches this class
 # (can_implement rejects it) and exllama.py itself is unmodified.
 #
-#   M <= 8  : w4a8_gemv_{1,2,4,8} from w4a8_lanecol.so (gs128 kernel,
+#   M <= 16 : w4a8_gemv_{1,2,4,8,16} from w4a8_lanecol.so (gs128 kernel,
 #             bit-exact vs int64 CPU ref; 1.56x/1.70x/1.41x/1.01x vs the
 #             W8A8 i8 kernel at M=1/2/4/8, measured 2026-10-23)
-#   M > 8   : ExllamaLinearKernel.apply_weights (stock path; PP 1904->545
-#             tok/s measured on the 4B W4A8)
+#   M > 16  : dot4_w4a8_pg from w4a8_pg.so -- the per-group staging-unpack GEMM
+#             that consumes THE SAME TILE (gated 2026-11-20: integer dot exact,
+#             1 ULP vs both the fp64 reference and the shipped GEMV)
 #
-# Tile contract (built here from the RAW qweight before exllama mutates it):
+# SINGLE LAYOUT: the tile IS qweight and there is NO exllama prep. Previously
+# super().process_weights_after_loading() ran gptq_shuffle in place and kept a
+# SECOND 4-bit layout resident for the M>8 fallback, so a 4-bit checkpoint used
+# int8-sized VRAM (14.91 GiB/rank vs the W8A8 parent's 14.82). Both consumers
+# now read this one tile: ~8.7 GiB/rank expected.
+#
+# Tile contract (built here from the RAW qweight):
 #   B   : u4 offset-binary (+8) byte-view of qweight [K/32][N][4 words]
 #   Ws  : f16 [K/128][N] per-(group, column) scales
 
@@ -37,7 +44,16 @@ else:
 
 SERVE_LIB = os.getenv("VLLM_W4A8_LIB", "/usr/local/lib/w4a8_lanecol.so")
 ACTQUANT_LIB = os.getenv("VLLM_GFX906_DOT4_LIB", "/usr/local/lib/dot4_serve.so")
-W4A8_GEMV_MAX_M = 16
+PG_LIB = os.getenv("VLLM_W4A8_PG_LIB", "/usr/local/lib/w4a8_pg.so")
+# M > W4A8_GEMV_MAX_M routes to the pg GEMM; 44 = <4,4> (M<=64), 88 = <8,8>
+PG_TILE_MAX_M = 64
+# GEMV up to 8 rows only. The shipped GEMV's M=16 instantiation selects W=10 waves,
+# and 10 does not divide K/128 for K=6144 (the GDN layers, 48 groups) -> the tile read
+# runs off the end: "Memory access fault ... kernel: dot4_gemv_lc_w4a8f_gs_k<16, 10>".
+# can_implement() only checks K % 512 == 0, so the guard never caught it. Unreachable
+# without speculative decoding (M=16 first appears under spec). M=9..16 now route to
+# dot4_w4a8_pg, which is gated on all 7 real shapes (incl. K=6144) at M=17..128.
+W4A8_GEMV_MAX_M = int(os.getenv("VLLM_W4A8_GEMV_MAX_M", "8"))
 # smallest instantiated template >= m (1,2,4,8,16)
 _GEMV_TPL = (1, 2, 4, 8, 16)
 
@@ -50,10 +66,11 @@ def _gemv_tpl(m: int) -> int:
 
 _w4a8_lib = None
 _actq_lib = None
+_pg_lib = None
 
 
 def _load_libs():
-    global _w4a8_lib, _actq_lib
+    global _w4a8_lib, _actq_lib, _pg_lib
     if _w4a8_lib is None:
         lib = ctypes.CDLL(SERVE_LIB)
         for mm in (1, 2, 4, 8, 16):
@@ -74,7 +91,15 @@ def _load_libs():
             ctypes.c_void_p
         ]
         _actq_lib = lib
-    return _w4a8_lib, _actq_lib
+    if _pg_lib is None:
+        lib = ctypes.CDLL(PG_LIB)
+        for suf in ("44", "84", "48", "88"):
+            f = getattr(lib, f"w4a8_gemm_pg_{suf}")
+            f.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 3 + [ctypes.c_void_p]
+        lib.w4a8_pg_template_id.argtypes = [ctypes.c_int]
+        lib.w4a8_pg_template_id.restype = ctypes.c_int
+        _pg_lib = lib
+    return _w4a8_lib, _actq_lib, _pg_lib
 
 
 _skip_rsg = {}
@@ -91,7 +116,7 @@ def _skip_prep_zeros(device, m, ng):
 
 def _act_quant(x: torch.Tensor):
     """x [M,K] f16 -> (aq [M,K] i8, asc [M] f16) — the proven prod kernel."""
-    _, actq = _load_libs()
+    _, actq, _ = _load_libs()
     m, k = x.shape
     aq = torch.empty(m, k, dtype=torch.int8, device=x.device)
     asc = torch.empty(m, dtype=torch.float16, device=x.device)
@@ -127,18 +152,45 @@ def _apply_body(
     # the decode GEMV then never runs in production (proven by the tracer:
     # 0 gemv calls in cudagraph mode, 4000 in eager). Keep all branching here,
     # where m is a concrete int at capture and replay time.
-    if b is None or m > W4A8_GEMV_MAX_M or os.getenv("VLLM_W4A8_FORCE_FALLBACK") == "1":
-        y = ops.gptq_gemm(
-            x.to(torch.float16) if x.dtype == torch.float32 else x,
-            gq, gzp, gs, True, True, 4,
-        )
-        out.copy_(y.to(out.dtype))
-        if bias is not None:
-            out.add_(bias.to(out.dtype))
-        return
-    lib, actq = _load_libs()
+    if b is None:
+        raise RuntimeError("vllm_w4a8::apply: no tile — weights not processed")
+    lib, actq, pgl = _load_libs()
     ng = k >> 7
     stream = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
+    if os.getenv("VLLM_W4A8_TRACE_SHAPES") == "1":
+        _seen = globals().setdefault("_w4a8_shapes", set())
+        _key = (m, out.shape[-1], k)
+        if _key not in _seen:
+            _seen.add(_key)
+            print(f"[w4a8shape] m={m} n={out.shape[-1]} k={k} "
+                  f"path={'gemv' if m <= W4A8_GEMV_MAX_M else 'pg'}", flush=True)
+    if m > W4A8_GEMV_MAX_M or os.getenv("VLLM_W4A8_FORCE_FALLBACK") == "1":
+        # ---- M > 16: the per-group staging-unpack GEMM on the SAME tile.
+        # There is no exllama fallback any more (single layout), so this path is
+        # the only consumer above 16 rows. Exact m, no template padding:
+        # act_quant writes exactly m rows and the GEMM masks the edges.
+        aqp = torch.empty(m, k, dtype=torch.int8, device=x.device)
+        asc = torch.empty(m, dtype=torch.float16, device=x.device)
+        rsg = torch.zeros(m, ng, dtype=torch.int32, device=x.device)
+        lib.w4a8_act_quant_rsg(x.data_ptr(), aqp.data_ptr(), asc.data_ptr(),
+                               rsg.data_ptr(), m, k, stream)
+        n = out.shape[-1]
+        # <8,8> spills in the hot loop: measured 139 ms vs 19 ms for <4,4> at
+        # M=2048 K=5120 N=8704 (7.3x). The 64 int + 64 float accumulators plus the
+        # staging temporaries overflow VGPRs, and the spill lands INSIDE the kk loop.
+        # <4,4> (16 accumulators) is the fastest of the four instantiations measured.
+        suf = "44"
+        _tr = os.getenv("VLLM_W4A8_TRACE_SHAPES") == "1"
+        if _tr:
+            print(f"[w4a8pg] -> launch {suf} m={m} n={n} k={k}", flush=True)
+        getattr(pgl, f"w4a8_gemm_pg_{suf}")(
+            aqp.data_ptr(), b.data_ptr(), asc.data_ptr(), bs1.data_ptr(),
+            ws.data_ptr(), rsg.data_ptr(), out.data_ptr(), m, n, k, stream)
+        if _tr:
+            print(f"[w4a8pg] <- done {suf} m={m} n={n}", flush=True)
+        if bias is not None:
+            out.add_(bias.to(torch.float16))
+        return
     rows = _gemv_tpl(m)   # padded template rows: kernel touches up to `rows`
     if rows == 1 and os.getenv("VLLM_W4A8_FUSED1", "1") != "0":
         # ONE launch: quantize the activation into LDS inside the GEMV (M=1).
@@ -244,34 +296,56 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
         # correction: sdot4 reads the expanded nibbles as UNSIGNED 0..15, so
         # the signed-nibble bake (xor 0x88) is invalid and was rejected.
         # view(uint8) flattens the last dim: reshape back to [K/8][N][4B]
-        w8 = w_q.contiguous().view(torch.uint8).reshape(
-            w_q.shape[0], w_q.shape[1], 4)
-        if os.getenv("VLLM_W4A8_SINGLE_LAYOUT", "1") != "0":
-            t16 = w8.to(torch.int16)
-            b0, b1, b2, b3 = (t16[..., j] & 0xFF for j in range(4))
-            n0 = (b0 & 0x0F) | ((b2 & 0x0F) << 4)
-            n1 = ((b0 >> 4) & 0x0F) | (b2 & 0xF0)
-            n2 = (b1 & 0x0F) | ((b3 & 0x0F) << 4)
-            n3 = ((b1 >> 4) & 0x0F) | (b3 & 0xF0)
-            w8 = torch.stack(
-                [(n0 & 0xFF).to(torch.uint8), (n1 & 0xFF).to(torch.uint8),
-                 (n2 & 0xFF).to(torch.uint8), (n3 & 0xFF).to(torch.uint8)], dim=-1
-            ).contiguous()
-        tile = (
-            w8.reshape(w_q.shape[0] // 4, 4, w_q.shape[1], 4)
-            .permute(0, 2, 1, 3)
-            .contiguous()
-        )                                             # [K/32][N][4][4B]
+        _dbg = os.getenv("VLLM_W4A8_DEBUG_MEM") == "1"
+        _n = globals().setdefault("_w4a8_dbg_n", [0])
+        if _dbg and _n[0] < 6:
+            _free, _tot = torch.cuda.mem_get_info()
+            print(f"[w4a8mem] layer={cfg.full_weight_shape} n={_n[0]} "
+                  f"before raw={w_q.numel() * w_q.element_size() / 2**20:.0f}MiB "
+                  f"free={_free / 2**30:.2f}/{_tot / 2**30:.2f}GiB "
+                  f"alloc={torch.cuda.memory_allocated() / 2**30:.2f} "
+                  f"reserved={torch.cuda.memory_reserved() / 2**30:.2f}", flush=True)
+            _n[0] += 1
+        # ---- chunked transform: the naive form allocates ~6 full-size fp16
+        # temporaries per layer (t16, b0..b3, n0..n3, stack). On a 32 GB card that
+        # is ~2 GB of peak and it OOM'd inside process_weights_after_loading even
+        # with the card otherwise empty (2026-11-20). Doing it in column blocks
+        # keeps the peak ~50 MB and costs only a few seconds of load time.
+        Kq = w_q.shape[0]
+        Nn = w_q.shape[1]
+        tile = torch.empty((Kq // 4, Nn, 4, 4), dtype=torch.uint8, device=device)
+        CH = 4096
+        for c0 in range(0, Nn, CH):
+            c1 = min(c0 + CH, Nn)
+            w8b = w_q[:, c0:c1].contiguous().view(torch.uint8).reshape(Kq, c1 - c0, 4)
+            if os.getenv("VLLM_W4A8_SINGLE_LAYOUT", "1") != "0":
+                t16 = w8b.to(torch.int16)
+                b0, b1, b2, b3 = (t16[..., j] & 0xFF for j in range(4))
+                m0 = (b0 & 0x0F) | ((b2 & 0x0F) << 4)
+                m1 = ((b0 >> 4) & 0x0F) | (b2 & 0xF0)
+                m2 = (b1 & 0x0F) | ((b3 & 0x0F) << 4)
+                m3 = ((b1 >> 4) & 0x0F) | (b3 & 0xF0)
+                w8b = torch.stack(
+                    [(m0 & 0xFF).to(torch.uint8), (m1 & 0xFF).to(torch.uint8),
+                     (m2 & 0xFF).to(torch.uint8), (m3 & 0xFF).to(torch.uint8)], dim=-1
+                ).contiguous()
+                del t16, b0, b1, b2, b3, m0, m1, m2, m3
+            tile[:, c0:c1] = w8b.reshape(Kq // 4, 4, c1 - c0, 4).permute(0, 2, 1, 3)
+            del w8b
+        del w_q, w_s
 
-        # ---- 2. exllama prep for the inherited M>8 fallback (its own layout)
-        super().process_weights_after_loading(layer)
-
-        # ---- 3. our params (first boot: plain setattr)
-        setattr(
-            layer, "_w4a8_b", torch.nn.Parameter(
-                tile.to(device=device), requires_grad=False
-            )
+        # ---- 2. SINGLE LAYOUT: the tile IS qweight. No super().
+        # exllama's prep would (a) gptq_shuffle w_q in place, invalidating the
+        # tile we just built, and (b) keep a SECOND full 4-bit layout resident
+        # for a fallback that no longer exists (M>16 runs the pg GEMM on THIS
+        # tile). That second copy is the entire ~6 GiB/rank we are reclaiming,
+        # so the raw qweight storage must be REPLACED, not just bypassed --
+        # deleting super() alone frees nothing (verified reasoning, 2026-11-20).
+        tile_param = torch.nn.Parameter(
+            tile.to(device=device), requires_grad=False
         )
+        setattr(layer, self.w_q_name, tile_param)   # qweight storage == tile
+        setattr(layer, "_w4a8_b", tile_param)       # alias: ONE storage
         setattr(
             layer, "_w4a8_ws", torch.nn.Parameter(
                 ws.to(device=device), requires_grad=False
@@ -283,6 +357,14 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
                            device=device), requires_grad=False
             )
         )
+        # zero points are symmetric-constant (can_implement rejects non-sym) and
+        # g_idx is only read by exllama's desc_act path, which is gone. Drop them
+        # so nothing keeps the raw packed nibbles alive next to the tile.
+        for _name in ("qzeros", "g_idx"):
+            if hasattr(layer, _name):
+                delattr(layer, _name)
+        if dev_has_cuda := (device.type == "cuda"):
+            torch.cuda.empty_cache()
 
     def apply_weights(
         self,
@@ -296,7 +378,8 @@ class W4A8LanecolKernel(ExllamaLinearKernel):
         b = getattr(layer, "_w4a8_b", None)
         ws = getattr(layer, "_w4a8_ws", None)
         bs1 = getattr(layer, "_w4a8_bs1", None)
-        gq, gs_, gzp = self._get_weight_params(layer)   # exllama layouts (M>8)
+        # no exllama layouts any more (single layout): the op only needs the tile
+        gq = gs_ = gzp = None
 
         output = torch.empty(
             x_2d.shape[0],
