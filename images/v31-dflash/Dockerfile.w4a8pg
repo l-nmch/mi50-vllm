@@ -1,0 +1,8 @@
+FROM v31-dflash:1.43-dot4v12
+# single-layout W4A8: staging-unpack prefill GEMM + loader with no exllama prep.
+# The fork keeps a SECOND copy of the loader under /opt/gfx906-overlays that the
+# runtime prefers -- patch BOTH or the overlay silently wins (root cause of the
+# 14.91 GiB / no-telemetry boots on 2026-11-20).
+COPY w4a8_pg.so      /usr/local/lib/w4a8_pg.so
+COPY w4a8_lanecol.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py
+COPY w4a8_lanecol.py /opt/gfx906-overlays/w4a8_lanecol.py

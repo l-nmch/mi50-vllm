@@ -1,0 +1,27 @@
+FROM v31-dflash:1.3
+LABEL org.opencontainers.image.title="v31-dflash"
+LABEL org.opencontainers.image.version="1.31"
+LABEL org.opencontainers.image.description="v31-dflash:1.3 + gfx906 overlays: PLE madvise, GFX906 MoE oracle, W4A8 lanecol dot4, MTP dense loader, fork QSA ops, transformers plumbing"
+LABEL mi50.bench="median 106ms step / 25 tps / MAL 2.6 at T1.0 on 4x MI50"
+
+COPY transformers_configuration_utils.py /usr/local/lib/python3.12/dist-packages/transformers/configuration_utils.py
+COPY ple_layer.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ple_layer.py
+COPY int_wna16.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py
+COPY w4a8_lanecol.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py
+COPY mtp.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/mtp.py
+COPY indexer_qsa.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/indexer_qsa.py
+COPY qsa.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/qsa.py
+COPY ops_qsa.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ops/qsa.py
+
+RUN python3 -m py_compile /usr/local/lib/python3.12/dist-packages/transformers/configuration_utils.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ple_layer.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/mtp.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/indexer_qsa.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/qsa.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ops/qsa.py
+
+# provenance: overlay sources are also in /opt/gfx906-overlays for reference
+COPY MANIFEST.txt /opt/gfx906-overlays/MANIFEST.txt
+COPY transformers_configuration_utils.py /opt/gfx906-overlays/transformers_configuration_utils.py
+COPY ple_layer.py /opt/gfx906-overlays/ple_layer.py
+COPY int_wna16.py /opt/gfx906-overlays/int_wna16.py
+COPY w4a8_lanecol.py /opt/gfx906-overlays/w4a8_lanecol.py
+COPY mtp.py /opt/gfx906-overlays/mtp.py
+COPY indexer_qsa.py /opt/gfx906-overlays/indexer_qsa.py
+COPY qsa.py /opt/gfx906-overlays/qsa.py
+COPY ops_qsa.py /opt/gfx906-overlays/ops_qsa.py
