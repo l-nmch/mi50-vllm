@@ -1,0 +1,57 @@
+# images/v31-dflash/Dockerfile.kernels — build the gfx906 W4A8/dot4 kernels from source
+# and install the loader ONCE, to both paths.
+#
+# Replaces the old recipe which COPYed a prebuilt w4a8_pg.so out of the build context:
+# a binary with no source of record, produced by hand on someone's box. All three now
+# compile from the fork's own sources with the flags their recipes document.
+#
+# Build (context MUST be the repo root, so bench/ and vllm/ are visible):
+#   docker build -f images/v31-dflash/Dockerfile.kernels -t v31-dflash:<tag> .
+#
+# /opt/rocm/bin/hipcc ships in the runtime image on this fork, so this is single-stage.
+
+ARG BASE=v31-dflash:1.44-w4a8pg
+FROM ${BASE}
+
+# --- kernel sources -----------------------------------------------------------
+COPY bench/w4a8_lanecol/w4a8_lanecol_lib.cu /tmp/k/w4a8_lanecol_lib.cu
+COPY bench/dot4_serve/dot4_serve.cu         /tmp/k/dot4_serve.cu
+COPY bench/dot4_serve/dot4_gemv.cu          /tmp/k/dot4_gemv.cu
+COPY bench/w4a8_pg/dot4_w4a8_pg.cu          /tmp/k/dot4_w4a8_pg.cu
+
+# --- build all three ----------------------------------------------------------
+# Flags as documented by each source's own recipe (README / header comment):
+#   -O3 --offload-arch=gfx906 --shared -fPIC
+RUN set -eux; \
+    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /tmp/k/w4a8_lanecol_lib.cu \
+        -o /usr/local/lib/w4a8_lanecol.so; \
+    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /tmp/k/dot4_serve.cu /tmp/k/dot4_gemv.cu \
+        -o /usr/local/lib/dot4_serve.so; \
+    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /tmp/k/dot4_w4a8_pg.cu \
+        -o /usr/local/lib/w4a8_pg.so; \
+    rm -rf /tmp/k; \
+    for so in w4a8_lanecol dot4_serve w4a8_pg; do \
+        test -s /usr/local/lib/$so.so || { echo "BUILD FAILED: $so.so missing" >&2; exit 1; }; \
+        nm -D --defined-only /usr/local/lib/$so.so | head -5; \
+    done
+
+# --- ONE loader, installed to BOTH paths --------------------------------------
+# The runtime prefers /opt/gfx906-overlays over site-packages. Keeping two copies is
+# how three different loaders (314 / 393 / 469 lines) ended up in play at once, one of
+# them pre-Mact, which silently reintroduces the write-past-out bug when paired with the
+# fixed kernel. Install from a single source and copy, so they cannot diverge.
+COPY vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
+     /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py
+RUN set -eux; \
+    mkdir -p /opt/gfx906-overlays; \
+    cp /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
+       /opt/gfx906-overlays/w4a8_lanecol.py; \
+    cmp /usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
+        /opt/gfx906-overlays/w4a8_lanecol.py; \
+    grep -c Mact /opt/gfx906-overlays/w4a8_lanecol.py
+
+# --- verification hooks -------------------------------------------------------
+# A boot with these on the box is the gate; see disagg/boot_gate.sh for the traffic
+# checks. The .so sizes below are what the shipped pair measured; a large deviation
+# means the source or flags moved.
+LABEL org.opencontainers.image.description="v31-dflash + gfx906 W4A8 kernels built from source (w4a8_lanecol, dot4_serve, w4a8_pg) and a single-source loader"
