@@ -27,6 +27,41 @@ Paste the commands and their output into your report. Do not summarise from memo
 
 ---
 
+## Setup dialogue — ask these, do not assume
+
+Work through this with the user before touching the compose. Each answer maps to specific
+variables; the defaults are the reference production configuration.
+
+1. **How many MI50s, and which cards for each role?** → `GPU_P` / `GPU_D`.
+   Default: 2 cards prefill, 2 cards decode. A 4-card box is `GPU_P=0,1`, `GPU_D=2,3`.
+2. **What context length do you need?** → drives the KV target, and therefore `KV_UTIL_P` / `KV_UTIL_D`.
+   262k is what the defaults are tuned for; a 32k target wastes most of a card if left alone.
+3. **VRAM budget — accept the baseline or set it?** → `KV_UTIL_P` (default `0.92`) and
+   `KV_UTIL_D` (default `0.95`). These are fractions of the card the KV pool may claim, not bytes.
+   Explain plainly: the remaining ~5-8 % is weights, graph capture and FA workspace, and it cannot
+   be reclaimed. Setting `1.0` does not add KV, it makes the boot gate refuse.
+4. **Do you want disk-backed L3 staging — yes or no?** → default **yes**, because that is what
+   production runs. Ask, do not silently choose.
+5. **If yes: how much disk?** → `OFFLOAD_TOTAL_BYTES` (default `1342177280000`, 1.34 TB) and
+   `DISK_STAGING_RATIO` (default `0.25`). Sizing rule: the staging area must exceed one full
+   request's KV at the target context, or a single long prompt has nowhere to land and the
+   transfer stalls until `MOONCAKE_ABORT_TIMEOUT`.
+
+### What the baseline actually is
+
+The values in `disagg/compose.yml` **are** the reference production configuration: two roles,
+two cards each, `k8v4` KV, 1.34 TB disk staging, `KV_UTIL` 0.92/0.95, gate ladder `2048,8192`.
+Any user who accepts every default gets the setup that runs daily.
+
+**Known gap, state it honestly:** "no disk staging at all" is **not validated**. Setting
+`OFFLOAD_TOTAL_BYTES` very small keeps everything in the local buffer, but a true diskless mode
+has not been tested end to end. If the user says no to storage, say that this path is untested
+rather than claiming it works.
+
+---
+
+---
+
 ## 1. Preflight — before booting anything
 
 ```bash
@@ -47,6 +82,39 @@ the ports are free.
 
 Do not edit `env/*.env` to work around a FAIL without saying so; the paths and the image tag are the human's
 decision.
+
+---
+
+### The P2P gate — mandatory, before `setup.sh` even matters
+
+This fork does not run without working PCIe P2P between the MI50s. P2P is not a performance
+knob here: it is the data path that tensor-parallel shards use to talk to each other. If it is
+broken, the engine will not produce correct output and may appear to hang during load.
+
+**Run this before anything else, and do not proceed past a failure:**
+
+```bash
+./disagg/mi50-p2p-check.sh --deep
+```
+
+| result | meaning | action |
+|---|---|---|
+| exit 0 and `DEEP-OK` | byte-exact GPU→GPU copy verified | **proceed** |
+| exit 0, `GATES PASS, transfer UNVERIFIED` | gates pass, no byte-level proof | **re-run with `--deep`** and get `DEEP-OK` before proceeding |
+| exit 1, `P2P BLOCKED` | a hardware / BIOS / kernel gate fails | **STOP** — fix the failing gate |
+| exit 2 | no MI50s found | **STOP** |
+
+Each `FAIL` line prints its own remedy. The gates that most often fail on MI50 hardware:
+
+- `amdgpu` module parameter `pcie_p2p=Y` (`/sys/module/amdgpu/parameters/pcie_p2p`)
+- IOMMU flags on the kernel command line (`amd_iommu=on`, or `intel_iommu=on iommu=pt` on an Intel/X99 board)
+- the kernel's p2pdma whitelist accepting the PCIe bridge above the cards
+- `rocm-smi --showtopoaccess` reporting `True` for every pair
+- ACS redirection breaking peer access (see `DByte308/mi50-p2p-fixes`, which is the reference for this)
+
+**Agent rule: if the preflight fails, stop and report it.** Do not start the compose, do not
+"try anyway", do not work around it. A box that fails P2P cannot serve this model, and every
+downstream step will produce confusing symptoms instead of a clear error.
 
 ---
 
