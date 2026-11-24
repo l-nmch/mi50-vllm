@@ -5,8 +5,8 @@ import numpy as np
 sys.path.insert(0, ".")
 from weights import build_mlp_shards  # noqa: E402
 
-P = "/srv/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR"
-REF = "/srv/patch-stage/megakernel-proto/real_mlp"
+P = "~/nvme2/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR"
+REF = "~/patch-stage/megakernel-proto/real_mlp"
 refs = {"gu": "gu_i8.bin", "gu_z": "gu_z_i8.bin", "gu_sc": "gu_sc_f32.bin",
         "dn": "dn_i8.bin", "dn_z": "dn_z_i8.bin", "dn_sc": "dn_sc_f32.bin"}
 ok = True

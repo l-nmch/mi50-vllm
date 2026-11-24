@@ -40,7 +40,7 @@ from datasets import Dataset
 from gptqmodel import GPTQModel
 
 rows = []
-with open("/srv/patch-stage/quant/calib_hermes_v3_clean.jsonl") as f:
+with open("~/patch-stage/quant/calib_hermes_v3_clean.jsonl") as f:
     for line in f:
         d = json.loads(line)
         t = d.get("text") or ""

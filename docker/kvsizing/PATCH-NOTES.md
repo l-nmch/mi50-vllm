@@ -61,5 +61,5 @@ Arithmetic closes: `31.98 − 15.65 weights − 3.0625 FA − 1.0 platform − 0
 ## Build
 
 ```bash
-docker build -t v31-dflash:1.39-kv-native4 /srv/patch-stage/ship/docker/kvsizing
+docker build -t v31-dflash:1.39-kv-native4 ~/patch-stage/ship/docker/kvsizing
 ```

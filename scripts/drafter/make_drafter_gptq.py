@@ -24,9 +24,9 @@ Usage:
 """
 import argparse, json, os, sys, time
 
-BASE = "/srv/models/dflash2-ptqr-dense"
-OUT = "/srv/models/DFlash2-W4A8-GS128-GPTQ"
-CORPUS = "/srv/patch-stage/quant/calib_hermes_v3_clean.jsonl"
+BASE = "~/nvme2/models/dflash2-ptqr-dense"
+OUT = "~/nvme2/models/DFlash2-W4A8-GS128-GPTQ"
+CORPUS = "~/patch-stage/quant/calib_hermes_v3_clean.jsonl"
 
 # the drafter's non-linear / routing parts must stay dense (they are not GEMMs)
 KEEP_DENSE = {

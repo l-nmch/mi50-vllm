@@ -11,7 +11,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from weights import build_mlp_shards  # noqa: E402
 
-P = os.environ.get("VLLM_GFX906_MGK_MODEL", "/srv/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR")
+P = os.environ.get("VLLM_GFX906_MGK_MODEL", "~/nvme2/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR")
 rank = int(sys.argv[1]) if len(sys.argv) > 1 else 0
 lo = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 hi = int(sys.argv[3]) if len(sys.argv) > 3 else 64
