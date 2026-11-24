@@ -4,7 +4,7 @@ The W4A8 (`u4` weights × `int8` activations, gs128 offset-binary) decode path f
 gfx906 / MI50. Shipped as `/usr/local/lib/w4a8_lanecol.so` in `v31-dflash:1.44-w4a8pg`.
 
 **This directory is the version-controlled home for the GEMV kernel.** Until 2026-11-22 the source
-existed only at `/srv/patch-stage/w4a8/w4a8_lanecol_lib.cu` on `localhost`.
+existed only at `<WORK_DIR>/w4a8/w4a8_lanecol_lib.cu` on the box.
 
 ## Build
 

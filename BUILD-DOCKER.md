@@ -118,8 +118,8 @@ docker run --rm --entrypoint python3 v31-dflash:1.39-kv-multikv -c \
 
 | item | where it lives |
 |---|---|
-| model weights (W8A8 27B, 70 GiB) | `/srv/models/…` on localhost |
-| PLE int4 table (30 GiB) | `/srv/models/ple-quant-ours/ples_int4` |
+| model weights (W8A8 27B, 70 GiB) | `<MODELS_DIR>/…` on the box |
+| PLE int4 table (30 GiB) | `<MODELS_DIR>/ple-quant-ours/ples_int4` |
 | launchers + proxy (`llama_swap_split_multikv.sh`, `disagg_proxy_health.py`, `split.env`) | `nvme2/src/p2p-tools` (separate repo, Gitea `bradgharrison/p2p-tools`) — the two image-side p2p files are now vendored in `docker/mc0314/` |
 | llama-swap config | `nvme2/repos/llama-swap` → Gitea `bradgharrison/llama-swap` |
 

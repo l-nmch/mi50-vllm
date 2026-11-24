@@ -270,3 +270,6 @@ gfx906_fa_launcher*.out*
 # disagg serving profiles are configuration, not a virtualenv (the env/ rule above is for venvs)
 !disagg/env/
 !disagg/env/*.env
+
+# per-box overrides, never published
+disagg/env/local.env

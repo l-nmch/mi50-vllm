@@ -1,8 +1,8 @@
 # v31-dflash image lineage — build recipes and the overlay sources
 
 The serving images carry hand-patched vLLM files. Until 2026-11-22 **none of this was in version
-control**: the recipes and all nine overlay files lived only in `/srv/patch-stage/` on
-`localhost`, a directory that is not a git repo. They are committed here because a rebuilt image was
+control**: the recipes and all nine overlay files lived only in `<WORK_DIR>/` on
+the box, a directory that is not a git repo. They are committed here because a rebuilt image was
 otherwise unreproducible.
 
 ## Lineage

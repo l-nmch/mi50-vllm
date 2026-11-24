@@ -24,11 +24,11 @@ IMAGE=${IMAGE:-vllm-gfx906:0.31.0-dot4-tiled-dlwin}
 MODEL_PATH=${MODEL_PATH:-/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR}
 DRAFT=${DRAFT:-/models/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR}
 UTIL=${UTIL:-0.92}; SEQS=${SEQS:-16}; BATCH=${BATCH:-4095}; MAXLEN=${MAXLEN:-262144}
-WT=${WT:-/srv/patch-stage/v031-merge-recon/wt/vllm/model_executor/models}
+WT=${WT:-${WORK_DIR:-$HOME/gfx906}/v031-merge-recon/wt/vllm/model_executor/models}
 # prod mounts these caches; without them every boot recompiles (~2 min/range) and the
 # older prod image can hang in engine init after compiling. Keyed by content hash, so
 # sharing across images is safe.
-CACHE_MOUNTS=${CACHE_MOUNTS:-"-v /srv/vllm-caches/vllm-cache:/root/.cache/vllm:rw -v /srv/vllm-caches/vllm-cache/triton:/root/.triton/cache:rw -v /srv/vllm-caches/vllm-cache/torchinductor:/root/.cache/torchinductor:rw"}
+CACHE_MOUNTS=${CACHE_MOUNTS:-"-v ${CACHE_ROOT:-/models/.vllm-cache}:/root/.cache/vllm:rw -v ${CACHE_ROOT:-/models/.vllm-cache}/triton:/root/.triton/cache:rw -v ${CACHE_ROOT:-/models/.vllm-cache}/torchinductor:/root/.cache/torchinductor:rw"}
 if [ -z "${DFLASH_MOUNTS+x}" ]; then
   DFLASH_MOUNTS="-v $WT/qwen3_dflash.py:/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_dflash.py:ro -v $WT/qwen3_dflash2.py:/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_dflash2.py:ro"
 fi
@@ -56,7 +56,7 @@ fi
 
 C=${NAME_SERVED}-ctr
 STAMP=$(date -u +%Y%m%d_%H%M%S)
-OUT=${OUT:-/srv/patch-stage/bench/results/$STAMP}
+OUT=${OUT:-${RESULTS_DIR:-./results}/$STAMP}
 mkdir -p "$OUT"
 
 say(){ echo "[$(date -u +%m-%d\ %H:%M:%S)] $*" | tee -a "$OUT/run.log"; }
@@ -72,7 +72,7 @@ if [ "${SKIP_BOOT:-0}" != "1" ]; then
   docker $DOCKERCMD --name "$C" --device=/dev/kfd --device=/dev/dri \
     ${EXTRA_DOCKER_ARGS:-} \
     --group-add 993 --group-add video --ipc host --network host \
-    -v /srv/models:/models:ro $DFLASH_MOUNTS ${CACHE_MOUNTS} ${MOUNTS:-} \
+    -v ${MODELS_DIR:-/models}:/models:ro $DFLASH_MOUNTS ${CACHE_MOUNTS} ${MOUNTS:-} \
     -e VLLM_USE_V2_MODEL_RUNNER=1 -e FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE \
     -e HIP_VISIBLE_DEVICES=${GPUS:-0,1,2,3} -e VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0 \
     -e VLLM_GFX906_DOT4=col -e VLLM_GFX906_SINGLE_LAYOUT=1 \

@@ -24,11 +24,11 @@ IMAGE=${IMAGE:-vllm-gfx906:0.31.0-dot4-tiled-dlwin}
 MODEL_PATH=${MODEL_PATH:-/models/Qwen3.8-27B-W4A8-G128-GPTQ}
 DRAFT=${DRAFT:-/models/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR}
 UTIL=${UTIL:-0.92}; SEQS=${SEQS:-16}; BATCH=${BATCH:-4095}; MAXLEN=${MAXLEN:-262144}
-WT=${WT:-/srv/patch-stage/v031-merge-recon/wt/vllm/model_executor/models}
+WT=${WT:-${WORK_DIR:-$HOME/gfx906}/v031-merge-recon/wt/vllm/model_executor/models}
 # prod mounts these caches; without them every boot recompiles (~2 min/range) and the
 # older prod image can hang in engine init after compiling. Keyed by content hash, so
 # sharing across images is safe.
-CACHE_MOUNTS=${CACHE_MOUNTS:-"-v /srv/vllm-cache:/root/.cache/vllm:rw -v /srv/vllm-cache/triton:/root/.triton/cache:rw -v /srv/vllm-cache/torchinductor:/root/.cache/torchinductor:rw"}
+CACHE_MOUNTS=${CACHE_MOUNTS:-"-v ${CACHE_ROOT:-/models/.vllm-cache}:/root/.cache/vllm:rw -v ${CACHE_ROOT:-/models/.vllm-cache}/triton:/root/.triton/cache:rw -v ${CACHE_ROOT:-/models/.vllm-cache}/torchinductor:/root/.cache/torchinductor:rw"}
 if [ -z "${DFLASH_MOUNTS+x}" ]; then
   DFLASH_MOUNTS="-v $WT/qwen3_dflash.py:/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_dflash.py:ro -v $WT/qwen3_dflash2.py:/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_dflash2.py:ro"
 fi
@@ -56,7 +56,7 @@ fi
 
 C=${NAME_SERVED}-ctr
 STAMP=$(date -u +%Y%m%d_%H%M%S)
-OUT=${OUT:-/srv/patch-stage/bench/results/$STAMP}
+OUT=${OUT:-${RESULTS_DIR:-./results}/$STAMP}
 mkdir -p "$OUT"
 
 say(){ echo "[$(date -u +%m-%d\ %H:%M:%S)] $*" | tee -a "$OUT/run.log"; }
@@ -72,7 +72,7 @@ if [ "${SKIP_BOOT:-0}" != "1" ]; then
   docker $DOCKERCMD --name "$C" --device=/dev/kfd --device=/dev/dri \
     ${EXTRA_DOCKER_ARGS:-} \
     --group-add 993 --group-add video --ipc host --network host \
-    -v /srv/models:/models:ro $DFLASH_MOUNTS ${CACHE_MOUNTS} ${MOUNTS:-} \
+    -v ${MODELS_DIR:-/models}:/models:ro $DFLASH_MOUNTS ${CACHE_MOUNTS} ${MOUNTS:-} \
     -e VLLM_USE_V2_MODEL_RUNNER=1 -e FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE \
     -e HIP_VISIBLE_DEVICES=${GPUS:-0,1,2,3} \
     ${EXTRA_ENV:-} \
@@ -84,7 +84,7 @@ if [ "${SKIP_BOOT:-0}" != "1" ]; then
       ${PREFIX_FLAG} ${SPEC_METRICS_FLAG} \
       --compilation-config "$CGRAPH_JSON" \
       ${SPEC_JSON:+--speculative-config "$SPEC_JSON"} \
-      ${EXTRA_ARGS:-} >>/srv/patch-stage/bench/results/w4a8_server.log 2>&1 || true
+      ${EXTRA_ARGS:-} >>${RESULTS_DIR:-./results}/w4a8_server.log 2>&1 || true
   if [ -n "${POST_COPY:-}" ]; then
     for pair in $POST_COPY; do
       src="${pair%%:*}"; dst="${pair#*:}"
@@ -223,12 +223,12 @@ if [ "${KEEP:-0}" != "1" ]; then
   # cleanup must be VERIFIED — a silent rm failure leaves a 32.9 GB container that
   # blocks every later run's preflight (hit on 2026-10-21: leftover from 17:15 kept
   # the 17:40 run waiting until it timed out).
-  docker rm -f "$C" >>/srv/patch-stage/bench/results/w4a8_server.log 2>&1 || true
+  docker rm -f "$C" >>${RESULTS_DIR:-./results}/w4a8_server.log 2>&1 || true
   if docker ps -a --format '{{.Names}}' | grep -qx "$C"; then
     say "WARN: $C survived rm -f — forcing kill"
-    docker kill "$C" >>/srv/patch-stage/bench/results/w4a8_server.log 2>&1 || true
+    docker kill "$C" >>${RESULTS_DIR:-./results}/w4a8_server.log 2>&1 || true
     sleep 2
-    docker rm -f "$C" >>/srv/patch-stage/bench/results/w4a8_server.log 2>&1 || true
+    docker rm -f "$C" >>${RESULTS_DIR:-./results}/w4a8_server.log 2>&1 || true
   fi
   if docker ps -a --format '{{.Names}}' | grep -qx "$C"; then
     say "ERROR: $C STILL PRESENT — GPU memory may stay allocated. Remove it manually."
