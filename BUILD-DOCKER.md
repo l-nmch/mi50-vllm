@@ -40,7 +40,7 @@ Local id used for this lineage: `ce346cda6931`.
 docker build -f Dockerfile.kv -t v31-dflash:1.38-kv .
 ```
 Copies `vllm/gfx906_fa/kv_pack.py` + `gfx906_fa_backend.py`; `py_compile` gates the build.
-Slot is opt-in at launch: `GFX906_FA_KV_SLOT=off|fp16|int8|q4`.
+Slot is opt-in at launch and OFF by default: `GFX906_FA_KV_SLOT=k16v16|k8v16|k8v8|k8v4` (legacy words `off|fp16|int8|q4` still accepted). Unset means `k16v16`, no packing.
 
 ## 3. `v31-dflash:1.39-kv` — adds the q8/q4 V gather kernel
 
@@ -109,7 +109,7 @@ docker run --rm --entrypoint python3 v31-dflash:1.39-kv-multikv -c \
 docker run --rm --entrypoint python3 v31-dflash:1.39-kv-multikv -c \
   "import vllm.gfx906_fa.kv_pack as k; print('kv_pack ok')"
 
-# runtime: launch with GFX906_FA_KV_SLOT=q4 and confirm the engine reports ~800k KV tokens at TP2,
+# runtime: launch with GFX906_FA_KV_SLOT=k8v4 and confirm the engine reports ~800k KV tokens at TP2,
 # then a cold + repeat request through the proxy (cold ~16 s, repeat ~2 s) — see the wiki page
 # projects/mi50-turboquant for the exact numbers and the launcher flags.
 ```
