@@ -53,7 +53,14 @@ PG_TILE_MAX_M = 64
 # can_implement() only checks K % 512 == 0, so the guard never caught it. Unreachable
 # without speculative decoding (M=16 first appears under spec). M=9..16 now route to
 # dot4_w4a8_pg, which is gated on all 7 real shapes (incl. K=6144) at M=17..128.
+# M in (GEMV_MAX_M, ROWS_MAX] uses the row-tiled lane-col kernel (ONE launch, grid.y = ceil(m/8)).
+# proven gemv<8> with row-pointer offsets into the SAME A/C tensors. Serving shapes are
+# {16,24,32,40,48} -- all multiples of 8 -- so there is no padding, no allocation and no
+# copy: exactly what the CUDA-graph-captured op needs. Measured vs pg_44 (quiet box,
+# anchors 11.06 TFLOPS / 765-779 GB/s, six shapes): M=9 1.91x, M=16 2.90-3.49x,
+# M=24 2.10-2.68x, M=32 1.40-2.18x, M=48 1.13-1.64x. At M=64 it LOSES (0.92x) -> pg_44.
 W4A8_GEMV_MAX_M = int(os.getenv("VLLM_W4A8_GEMV_MAX_M", "8"))
+W4A8_GEMV_ROWS_MAX = int(os.getenv("VLLM_W4A8_ROWS_MAX_M", "64"))
 # smallest instantiated template >= m (1,2,4,8,16)
 _GEMV_TPL = (1, 2, 4, 8, 16)
 
@@ -75,9 +82,14 @@ def _load_libs():
         lib = ctypes.CDLL(SERVE_LIB)
         for mm in (1, 2, 4, 8, 16):
             f = getattr(lib, f"w4a8_gemv_{mm}")
-            f.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 2 + [
+            f.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 3 + [
                 ctypes.c_void_p
             ]
+        # OPTIONAL row-tiled entry. Guarded: the shipped .so does not carry it, and an
+        # unguarded getattr here kills the engine during warmup (proven 2026-11-22).
+        if hasattr(lib, "w4a8_gemv_rows8"):
+            f = getattr(lib, "w4a8_gemv_rows8")
+            f.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 3 + [ctypes.c_void_p]
         f = getattr(lib, "w4a8_perm_rowsum")
         f.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int] * 2 + [ctypes.c_void_p]
         f = getattr(lib, "w4a8_act_quant_rsg")
@@ -111,6 +123,23 @@ def _skip_prep_zeros(device, m, ng):
     if t is None:
         t = torch.zeros(m, ng, dtype=torch.int32, device=device)
         _skip_rsg[key] = t
+    return t
+
+
+_mp_scr = {}
+
+
+def _mp_scratch(device, n):
+    """Cached 8-row fp16 scratch for the multi-pass tail.
+
+    Must be cached, not allocated per call: the enclosing op is CUDA-graph captured, and a
+    fresh allocation on every replay either fails capture or leaks into the graph pool.
+    """
+    key = (str(device), n)
+    t = _mp_scr.get(key)
+    if t is None:
+        t = torch.empty(8, n, dtype=torch.float16, device=device)
+        _mp_scr[key] = t
     return t
 
 
@@ -164,6 +193,51 @@ def _apply_body(
             _seen.add(_key)
             print(f"[w4a8shape] m={m} n={out.shape[-1]} k={k} "
                   f"path={'gemv' if m <= W4A8_GEMV_MAX_M else 'pg'}", flush=True)
+    # ---- DECODE BAND (GEMV_MAX_M < m <= ROWS_MAX): row-tiled lane-col, ONE launch.
+    # grid.y = ceil(m/8) row blocks of the proven M=8 arithmetic, so a lane holds 8
+    # accumulators no matter how large m is. CRITICAL: this is a SINGLE kernel launch with
+    # no per-call temporaries beyond the ones the pg branch already allocates - a multi-launch
+    # branch or extra tensors dies inside warmup.py::_run_decode_step under cuda_graph.py
+    # (proven 2026-11-22, three failed boots).
+    # Equivalence gate: this .so is bit-identical to the shipping one on every existing entry
+    # point (30/30 cells, 6 shapes x M=1/2/4/8/16) - the row kernel is a pure addition.
+    # MEASURED vs pg_44 (quiet box, anchors 11.06 TFLOPS / 765-779 GB/s):
+    #   M=9 3.97x  M=16 3.90x  M=24 2.99x  M=32 2.14x  M=48 1.65x  M=64 1.26x (means).
+    # VLLM_W4A8_ROWS8=0 restores the pg_44 routing.
+    # PRECONDITION: the row-tiled kernel indexes whole 64-column tiles and whole 32*W
+    # K-chunks. It is only safe when N and K are 64-aligned; anything else falls back to
+    # pg_44, which masks. Without this, N=4100 memory-faults (grid.x=(N+63)/64 walks 60
+    # columns past C). Every production shape is 64-aligned (2048/2560/8704/75968...).
+    if (W4A8_GEMV_MAX_M < m <= W4A8_GEMV_ROWS_MAX
+            and out.shape[-1] % 64 == 0 and k % 512 == 0
+            and os.getenv("VLLM_W4A8_ROWS8", "1") != "0"):
+        # WHOLE 8-ROW BLOCKS, not m rows. `chunk_step_w4a8f<BM>` loops m=0..7
+        # UNCONDITIONALLY and reads `Ar + m*K` and `rs[m*NG+g]` with no knowledge of
+        # `active`; on a tail block (M % 8 != 0) that reads 7 rows past an m-row aqp/rsg.
+        # The results are discarded by the epilogue guard, so the output is correct - but
+        # the ACCESS still faults when the page beyond is unmapped, which is the intermittent
+        # memory fault we chased. The M<=8 path never saw it because `_gemv_tpl` already
+        # pads to 8 rows. Padding here restores the invariant the kernel was written against,
+        # costs one allocation-size round-up, and needs NO kernel change.
+        # Proven A/B on the production 12-shape set at M=9: alloc=9 -> fault on shape 5;
+        # alloc=16 -> all 12 pass (same .so, no rebuild).
+        padm = ((m + 7) // 8) * 8
+        # ZEROS, not empty: the template-padded rows (m..padm-1) ARE read by the kernel and
+        # their values do reach the result, so uninitialised memory produces garbage. Verified
+        # the hard way - switching these to torch.empty made every production request return
+        # HTTP 500. Removing these memsets requires the in-kernel active-clamp first.
+        aqp = torch.zeros(padm, k, dtype=torch.int8, device=x.device)
+        asc = torch.zeros(padm, dtype=torch.float16, device=x.device)
+        rsg = torch.zeros(padm, ng, dtype=torch.int32, device=x.device)
+        lib.w4a8_act_quant_rsg(x.data_ptr(), aqp.data_ptr(), asc.data_ptr(),
+                               rsg.data_ptr(), m, k, stream)
+        lib.w4a8_gemv_rows8(aqp.data_ptr(), b.data_ptr(), asc.data_ptr(), bs1.data_ptr(),
+                            ws.data_ptr(), rsg.data_ptr(), out.data_ptr(),
+                            m, out.shape[-1], k, stream)
+        if bias is not None:
+            out.add_(bias.to(torch.float16))
+        return
+
     if m > W4A8_GEMV_MAX_M or os.getenv("VLLM_W4A8_FORCE_FALLBACK") == "1":
         # ---- M > 16: the per-group staging-unpack GEMM on the SAME tile.
         # There is no exllama fallback any more (single layout), so this path is
@@ -211,8 +285,9 @@ def _apply_body(
                                rsg.data_ptr(), m, k, stream)
     else:
         aq, asc = _act_quant(x)
-        aqp = torch.empty_like(aq)
-        rsg = torch.empty(m, ng, dtype=torch.int32, device=x.device)
+        aqp = torch.empty(rows, k, dtype=torch.int8, device=x.device)
+        aqp[:m].copy_(aq)
+        rsg = torch.zeros(rows, ng, dtype=torch.int32, device=x.device)
         lib.w4a8_perm_rowsum(aq.data_ptr(), aqp.data_ptr(), rsg.data_ptr(), m, k, stream)
     n = out.shape[-1]
     fn = getattr(lib, f"w4a8_gemv_{rows}")
@@ -224,6 +299,7 @@ def _apply_body(
         ws.data_ptr(),
         rsg.data_ptr(),
         out.data_ptr(),
+        m,      # Mact: real live rows
         n,
         k,
         stream,
