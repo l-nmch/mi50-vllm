@@ -26,6 +26,16 @@ instead** — one engine, much less moving parts.
 
 ## Setup
 
+The committed profiles are templates. Create your box-local copy first:
+
+```bash
+cp env/w4a8.env.example env/w4a8.env
+$EDITOR env/w4a8.env          # set MODELS_DIR, CACHE_DIR, LOGS_DIR for this machine
+```
+
+`env/*.env` is gitignored on purpose — it carries host paths. `env/*.env.example` is what ships.
+
+
 ```bash
 cd disagg
 $EDITOR env/w4a8.env     # your host paths: MODELS_DIR, SATA_DIR, CACHE_DIR, LOGS_DIR, DISAGG_IMAGE
@@ -56,6 +66,20 @@ curl -s -X POST http://127.0.0.1:8500/v1/completions -H 'Content-Type: applicati
 | `env/w8a8.env` | INT8 GPTQ W8A8 | the config the dot4 kernels were tuned for |
 
 Both run the same compose file and the same image; only the env file changes.
+
+## Driving it with an external orchestrator
+
+An external tool may drive this stack; the entire interface is this compose file, the service
+`q27split`, and ports 8500/8100/8101. There is no library to import, no API, and no state file in
+this repo. The invocation is exactly:
+
+```bash
+docker compose --env-file env/w4a8.env -f compose.yml up -d q27split
+docker compose --env-file env/w4a8.env -f compose.yml stop q27split
+docker logs -f --tail 0 q27split
+```
+
+The env file is the only configuration surface.
 
 ## Regular (non-disaggregated) serving
 

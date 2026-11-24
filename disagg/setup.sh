@@ -102,7 +102,7 @@ for f in compose.yml split_supervisor.sh mooncake_connector_proxy.py boot_gate.s
 done
 # A DOCUMENTATION mention is fine ("this does not talk to llama-dev"); what must not exist
 # is a reference in executable lines. Strip comments and heredocs before matching.
-LEAK=$(cat compose.yml split_supervisor.sh boot_gate.sh warmup.sh 2>/dev/null \
+LEAK=$(cat compose.yml split_supervisor.sh boot_gate.sh warmup.sh env/*.env.example 2>/dev/null \
        | grep -vE '^[[:space:]]*#' \
        | grep -cE 'llama-?dev|llama_?swap|:8443' || true)
 if [ "${LEAK:-0}" -gt 0 ]; then

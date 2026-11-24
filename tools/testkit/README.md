@@ -66,7 +66,7 @@ Then the decode engine boots **under the profiler**, producing
 2. recreate; **wait for `end-to-end gate PASSED`** — the proxy is 000/Bad Gateway for ~5 min after a recreate.
 3. `/opt/testkit/profiled_leg.sh 1 /tmp/p1` and `... 4 /tmp/p4`.
 4. `python3 /opt/testkit/summarize_trace.py /tmp/p1/*/*/perfetto-trace-*.proto --top 30`
-5. release; on lease expiry llama-dev re-provisions from the base compose (auto-rollback).
+5. release; on lease expiry the orchestrator re-provisions from the base compose (auto-rollback).
 
 ## Build
 

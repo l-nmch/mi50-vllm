@@ -267,9 +267,12 @@ gfx906_fa_launcher*.o
 gfx906_fa_launcher*.s
 gfx906_fa_launcher*.out*
 
-# disagg serving profiles are configuration, not a virtualenv (the env/ rule above is for venvs)
+# disagg serving profiles are configuration, not a virtualenv (the env/ rule above is for venvs).
+# The real profiles are box-local (they carry host paths) so they stay gitignored; the committed
+# *.env.example templates are what a fresh clone edits.
 !disagg/env/
-!disagg/env/*.env
+disagg/env/*.env
+!disagg/env/*.env.example
 
 # per-box overrides, never published
 disagg/env/local.env
