@@ -118,45 +118,38 @@ measurements: `docs/gfx906/CHANGELOG.md`; image chain: `BUILD-DOCKER.md`.
   (`GFX906_FA_SKIP_GATHER_ON_DIRECT` not in the image); image tags `1.40`/
   `1.41` of the mc0314 family not separately documented (1.42 is canonical).
 
-## 2026-11-24 — disagg release train (`feat/disagg-release`)
+## 2026-11-24 — disagg release train
 
-Merged the gfx906 changes that until now lived only as runtime bind-mounts in a private
-ops repo, so a clone of this fork behaves like the deployed stack. Each one is a
-behaviour change for anyone serving on gfx906, not a cosmetic import.
+Both quant paths work on load. No flag is needed to use either. To turn a path OFF, see the
+flags under each change.
 
-- **KV auto-sizer** — `vllm/v1/worker/gpu_worker.py`. Every term is derived: measured
-  non-KV, the measured cudagraph capture (persisted per config fingerprint and
-  self-correcting), FA workspace from ctx/seqs geometry, and the store staging the
-  connector declares. The 4 GiB margin floor is now only a first-boot fallback, and it is
-  over-conservative there because it was tuned with spec decode on. Measured on the W4A8
-  split: 1,142,726 KV tokens vs 882,428 from the floor. VRAM peaks never touched the plan,
-  which is what exposed the waste.
-- **FA gather-pad** — `vllm/gfx906_fa/gfx906_fa_backend.py`. Pads the gather K/V length to
-  a multiple of 32 plus spec tokens. Reserving at raw `max_model_len` made every capture
-  generation a 32-token growth, retiring the buffer and leaving generations resident:
-  measured two retired generations = +2.3 GiB no reserve accounted for.
-- **FA gather reuse** — `vllm/gfx906_fa/gfx906_fa_paged.py`. Reuses any boot-preallocated
-  buffer wider than the request's `Sk_pad` instead of allocating a fresh 220-266 MiB per
-  call, which caused `free:0` OOM under concurrent long prefills. Safe because the FA
-  k-loop is live-bounded; views are left un-narrowed because slicing the Sk dim breaks
-  contiguity.
-- **W4A8 loader** — `vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py`.
-  Threads the real live row count as `Mact`. The shipped copy was the pre-fix version
-  (393 lines, no `Mact`), which paired with the fixed kernel writes `template_M` rows into
-  an `out` of `m` rows.
-- **Kernels built from source** — `images/v31-dflash/Dockerfile.kernels` compiles
-  `w4a8_lanecol`, `dot4_serve` and `w4a8_pg` from `bench/` with
-  `-O3 --offload-arch=gfx906 --shared -fPIC`, replacing a recipe that COPYed a prebuilt
-  `w4a8_pg.so` with no source of record. The loader is installed ONCE and copied to both
-  site-packages and `/opt/gfx906-overlays` in the same layer: the runtime prefers the
-  latter, and three divergent copies had accumulated there.
-- **Hygiene** — the 4 committed `.bak*` files in `vllm/gfx906_fa/` are gone (see
-  "Leftovers" below), plus `workbench/car/amd_ple_layer.py.orig` and a stale base
-  Dockerfile backup.
+**KV auto-sizer** — derives every term (non-KV, cudagraph capture, FA workspace, store staging) and gives the rest to KV.
+Measured 1,142,726 tokens on the W4A8 split vs 882,428 on the old 4 GiB floor.
+_No env. The floor only applies on the first boot of a new config._
+
+**FA gather-pad** — pads the gather K/V length to 32 + spec tokens; stops retired generations holding ~2.3 GiB.
+_No env._
+
+**FA gather reuse** — reuses the preallocated gather buffer instead of allocating 220-266 MiB per call; fixes `free:0` OOM on concurrent long prefills.
+_No env._
+
+**W4A8 kernels** (GPTQ 4-bit, automatic on load) — lane-col GEMV for m<=8, rows kernel 9..64, per-group GEMM above.
+_`VLLM_W4A8_GEMV_MAX_M` (default 8) — the GEMV cutoff. `=0` disables the GEMV and rows paths._
+
+**W8A8 kernels** (GPTQ INT8, automatic on load) — dot4 col + single layout.
+_`VLLM_GFX906_DOT4` (default `col`) — `=0` falls back to stock._
+_`VLLM_GFX906_SINGLE_LAYOUT` (default `1`) — `=0` disables the single-layout packing._
+
+**Loader fix** — the loader passes the real live row count (`Mact`), so the kernel never writes past `out[]`. Automatic.
+_No env._
+
+**Kernels built from source** — `images/v31-dflash/Dockerfile.kernels` compiles all three from `bench/`.
+_Build-time only._
+
+**Hygiene** — 6 committed backup files removed.
 
 ### Release blockers this train does not fix
 
-- **PII / infra names** — `nick413@gmail.com` appears in `csrc/gfx906_fa/*` headers, and
-  hostnames/IPs/absolute paths across ~116 bench and docs files. Publishing to GitHub
-  makes all of it public. Must be scrubbed before the repository is made visible.
+- **PII / infra names** — `nick413@gmail.com` in `csrc/gfx906_fa/*` is an upstream Copyright
+  line (kept deliberately). All other home paths and hostnames are scrubbed.
 - **`README.md`** still describes the 0.30.0 line; the base is v0.31.0.
