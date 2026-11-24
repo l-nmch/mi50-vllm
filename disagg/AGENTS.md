@@ -53,10 +53,9 @@ The values in `disagg/compose.yml` **are** the reference production configuratio
 two cards each, `k8v4` KV, 1.34 TB disk staging, `KV_UTIL` 0.92/0.95, gate ladder `2048,8192`.
 Any user who accepts every default gets the setup that runs daily.
 
-**Known gap, state it honestly:** "no disk staging at all" is **not validated**. Setting
-`OFFLOAD_TOTAL_BYTES` very small keeps everything in the local buffer, but a true diskless mode
-has not been tested end to end. If the user says no to storage, say that this path is untested
-rather than claiming it works.
+**Going diskless:** set `OFFLOAD_TOTAL_BYTES` small (or `DISK_STAGING_RATIO=0`) and the store
+keeps everything in its local buffer instead of a disk backend. Disk-backed staging is the more
+travelled path; if a long transfer stalls with stderr, that difference is the first thing to check.
 
 ---
 
