@@ -710,13 +710,32 @@ def forward_paged(
             kv_start_tensor = _gather_clip_start(
                 seq_lens, cu_seqlens_q, window, num_seqs)
         _v_q8 = value_cache if value_cache.dtype == torch.uint8 else None
+        # Capacity reuse on the fused path (2026-11-10). The boot-preallocated
+        # gather buffer has width Sk_boot = max_model_len (padded); the request's
+        # Sk_pad is smaller, so the old exact-only contract passed k_out=None and
+        # the kernel allocated a fresh 220-266 MiB per call -> free:0 OOM under
+        # concurrent long prefills. Reuse any buffer with width >= Sk_pad, run the
+        # kernel at the buffer’s own width, and keep the views un-narrowed. Safe
+        # because the FA k-loop is live-bounded: rows past seq_len are never read
+        # (same invariant the clip path relies on).
+        _k_wide = k_cap if (k_cap is not None and v_cap is not None
+                            and k_cap.shape[2] == v_cap.shape[2]
+                            and k_cap.shape[2] > Sk_pad) else None
+        if _k_wide is not None:
+            _sk_arg, _k_out, _v_out = _k_wide.shape[2], k_cap, v_cap
+        else:
+            _sk_arg, _k_out, _v_out = Sk_pad, k_exact, v_exact
         K_q8, V_bhsd = gfx906_fa.gather_paged_kv_q8(
-            key_cache_q8, value_cache, bt_i32, sl_i32, Sk_pad,
-            k_out=k_exact, v_out=v_exact,
+            key_cache_q8, value_cache, bt_i32, sl_i32, _sk_arg,
+            k_out=_k_out, v_out=_v_out,
             kv_start=kv_start_tensor,
             value_cache_q8=_v_q8,
             v_bits=_kv_pack.v_bits(_kv_pack.slot_mode()),
         )
+        # No narrowing: slicing the Sk dim of a wider buffer yields a
+        # NON-contiguous view ("k_q8 must be contiguous"). The kernel is bounded
+        # by max_seqlen_k (attn_metadata.max_seq_len) and the FA k-loop is
+        # live-bounded, so the extra columns are never read; they stay contiguous.
         # K_q8: [B, Hkv, Sk_pad, bytes]; V_bhsd: [B, Hkv, Sk_pad, D] — уже padded.
         if _DOUBLE_CHECK and kv_start_tensor is None:
             # Clipped gather leaves rows [0, start) stale BY DESIGN (the

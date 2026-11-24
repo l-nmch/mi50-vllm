@@ -954,7 +954,19 @@ class Gfx906FAImpl(AttentionImpl):
     # sized, from the (1 - gpu_memory_utilization) headroom.
     # ------------------------------------------------------------------
     @classmethod
-    def preallocate_gather(cls, num_seqs: int, max_model_len: int, device) -> int:
+    def gather_sk_pad(cls, max_model_len: int, spec_tokens: int = 0) -> int:
+        """Padded K/V length the gather buffer must cover for this config.
+
+        Speculative decoding advances the sequence past max_model_len (the draft
+        tokens) and the kernel pads to a multiple of 32. Reserving/preallocating at
+        the raw max_model_len makes every capture generation a 32-token growth, which
+        retires the buffer and leaves extra generations resident (measured: two
+        retired generations = +2.3 GiB that no reserve accounted for).
+        """
+        return ((int(max_model_len) + int(spec_tokens) + 31) // 32) * 32
+
+    @classmethod
+    def preallocate_gather(cls, num_seqs: int, max_model_len: int, device, spec_tokens: int = 0) -> int:
         """Allocate the gather working set ONCE at the maximum shape.
 
         After this, _ensure_gather_buffers() always takes its reuse branch
@@ -966,11 +978,12 @@ class Gfx906FAImpl(AttentionImpl):
         if nkv <= 0 or hd <= 0 or num_seqs <= 0 or max_model_len <= 0:
             return 0
         bpr = (hd // 32) * 34
+        _sk = cls.gather_sk_pad(max_model_len, spec_tokens)
         cls._k_gather_buf = torch.empty(
-            (num_seqs, nkv, max_model_len, bpr), dtype=torch.uint8, device=device
+            (num_seqs, nkv, _sk, bpr), dtype=torch.uint8, device=device
         )
         cls._v_gather_buf = torch.empty(
-            (num_seqs, nkv, max_model_len, hd), dtype=torch.float16, device=device
+            (num_seqs, nkv, _sk, hd), dtype=torch.float16, device=device
         )
         cls._gather_buf_captured = False
         return int(cls._k_gather_buf.numel() + cls._v_gather_buf.numel() * 2)
@@ -980,6 +993,7 @@ class Gfx906FAImpl(AttentionImpl):
         cls,
         num_seqs: int,
         max_model_len: int,
+        spec_tokens: int = 0,
     ) -> int:
         """fork fix #16.3: worst-case bytes of the lazy long-context working
         set (K-gather uint8 + V-gather fp16 + kv_split transient) for the
@@ -990,7 +1004,7 @@ class Gfx906FAImpl(AttentionImpl):
         nkv, hd, nheads = _FA_GATHER_GEOM
         if nkv <= 0 or hd <= 0 or num_seqs <= 0 or max_model_len <= 0:
             return 0
-        sk = max(max_model_len, 32)
+        sk = cls.gather_sk_pad(max_model_len, spec_tokens)
         bpr = (hd // 32) * 34
         budget = int(
             _os.environ.get("GFX906_FA_KVSPLIT_MAX_BYTES", str(512 * 1024 * 1024))
@@ -1194,6 +1208,13 @@ class Gfx906FAImpl(AttentionImpl):
             )
             if keep:
                 # Graph-baked VA: must outlive every replay.
+                logger.warning(
+                    "GFX906_FA gather GROWTH: requested B=%d Sk_pad=%d nkv=%d hd=%d "
+                    "vs resident %s (captured=%s, capturing=%s) -> retiring + reallocating",
+                    int(num_seqs), int(Sk_pad), int(_FA_GATHER_GEOM[0]),
+                    int(_FA_GATHER_GEOM[1]), tuple(cur.shape),
+                    bool(cls._gather_buf_captured), bool(capturing),
+                )
                 cls._gather_retired[cur.data_ptr()] = (cur, cls._v_gather_buf)
                 if (
                     not cls._gather_exact
