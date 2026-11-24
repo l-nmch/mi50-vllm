@@ -1,0 +1,180 @@
+# disagg/compose.yml — the disaggregated prefill/decode stack, standalone.
+#
+#   q27split   : TP2 prefill (:8100) + TP2 decode (:8101) + disagg proxy (:8500)
+#   mc-master  : Mooncake metadata/lease leader (:50051), admin metrics (:9003)
+#   mc-client  : DRAM KV segment (:50052) + optional disk L2 offload
+#
+# ONE IMAGE for all three services: the engine image already ships
+# /usr/local/bin/mooncake_master and mooncake_client plus the python module, so the
+# store tier does not need its own tag. Set DISAGG_IMAGE to the tag you built.
+#
+# Bring up:  docker compose --env-file env/w4a8.env up -d
+# Nothing here talks to llama-dev. llama-dev (if you run it) starts this same file.
+#
+# Paths are relative to this directory, so the tree is relocatable. Host-specific
+# roots (models, SATA array, caches, logs) come from the env file.
+# Engines start LAST — order is enforced by depends_on.
+
+services:
+  mc-master:
+    security_opt: ["seccomp=unconfined"]
+    ulimits:
+      memlock: -1
+    cap_add: ["IPC_LOCK"]
+    image: ${DISAGG_IMAGE:?set DISAGG_IMAGE in your env file}
+    container_name: mc-master
+    entrypoint: mooncake_master
+    network_mode: host
+    cpuset: "${CPUSET_STORE:-0-3}"
+    restart: unless-stopped
+    volumes:
+      - ${SATA_DIR:-/mnt/lmcache_sata}:/mnt/lmcache_sata
+    command:
+      - --eviction_high_watermark_ratio=0.70
+      - --eviction_ratio=0.10
+      - --enable_offload
+      - --offload_on_evict
+      - --promotion_on_hit
+      - --offloading_queue_limit=4096
+      - --default_kv_lease_ttl=300s
+    # The client's startup ScanMeta re-registers the disk tier with the master. If the
+    # client inits before this answers, the scan is silently lost (measured 2026-11-18),
+    # so the client waits for healthy, not merely started.
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9003/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 5s
+
+  mc-client:
+    security_opt: ["seccomp=unconfined"]
+    ulimits:
+      memlock: -1
+    cap_add: ["IPC_LOCK"]
+    image: ${DISAGG_IMAGE:?set DISAGG_IMAGE in your env file}
+    container_name: mc-client
+    entrypoint: mooncake_client
+    network_mode: host
+    cpuset: "${CPUSET_STORE:-0-3}"
+    restart: unless-stopped
+    depends_on:
+      mc-master:
+        condition: service_healthy
+    volumes:
+      - ${SATA_DIR:-/mnt/lmcache_sata}:/mnt/lmcache_sata
+      - ${SATA_DIR:-/mnt/lmcache_sata}/mc_file_storage:/data/file_storage
+    # The disk tier's own caps. Leaving these unset makes the bucket backend size itself
+    # to "90% of disk capacity", which filled a shared array and spent a night evicting
+    # one bucket per write until FILE_WRITE_FAIL. Set them; do not rely on defaults.
+    environment:
+      MOONCAKE_OFFLOAD_FILE_STORAGE_PATH: "/data/file_storage"
+      MOONCAKE_OFFLOAD_STORAGE_BACKEND_DESCRIPTOR: "bucket_storage_backend"
+      MOONCAKE_OFFLOAD_TOTAL_SIZE_LIMIT_BYTES: "${OFFLOAD_TOTAL_BYTES:-1342177280000}"
+      MOONCAKE_OFFLOAD_BUCKET_MAX_TOTAL_SIZE: "${OFFLOAD_TOTAL_BYTES:-1342177280000}"
+      MOONCAKE_OFFLOAD_BUCKET_MAX_PHYSICAL_BYTES: "${OFFLOAD_TOTAL_BYTES:-1342177280000}"
+      MOONCAKE_OFFLOAD_BUCKET_EVICTION_POLICY: "fifo"
+      MOONCAKE_OFFLOAD_DISK_EVICTION_HIGH_WATERMARK_RATIO: "0.85"
+      MOONCAKE_OFFLOAD_DISK_EVICTION_LOW_WATERMARK_RATIO: "0.75"
+      # 1.25 GiB is the image default and the size the client has run at. Do NOT raise
+      # to 2 GiB+: io_uring registration fails errno=14 at that size on this host.
+      MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES: "${OFFLOAD_LOCAL_BUFFER_BYTES:-1342177280}"
+      MOONCAKE_OFFLOAD_CLIENT_BUFFER_GC_TTL_MS: "30000"
+    command:
+      - --host=127.0.0.1
+      - --global_segment_size=${SEGMENT_SIZE:-48GB}
+      - --master_server_address=127.0.0.1:50051
+      - --metadata_server=P2PHANDSHAKE
+      - --protocol=tcp
+      - --port=50052
+      - --use_mmap_arena_allocator=true
+      - --mmap_arena_pool_size=${MMAP_ARENA_BYTES:-17179869184}
+      - --enable_offload
+      - --start_offload_rpc_server
+      - --logtostderr
+
+  q27split:
+    image: ${DISAGG_IMAGE:?set DISAGG_IMAGE in your env file}
+    container_name: q27split
+    restart: on-failure:3
+    command: ["bash", "/supervisor.sh"]
+    devices: ["/dev/kfd", "/dev/dri"]
+    group_add: ["video", "${VIDEO_GID:-993}"]
+    ipc: host
+    network_mode: host
+    security_opt: ["seccomp=unconfined"]
+    cap_add: ["SYS_NICE", "IPC_LOCK"]
+    cpuset: "${CPUSET_ENGINE:-0-35,36-71}"
+    depends_on:
+      mc-master:
+        condition: service_started
+      mc-client:
+        condition: service_started
+    volumes:
+      # the serving layer itself (this directory) — no private repo needed
+      - ./mooncake_disagg.json:/mc/mooncake.json:ro
+      - ./warmup.sh:/warmup.sh:ro
+      - ./mooncake_connector_proxy.py:/proxy.py:ro
+      - ./split_supervisor.sh:/supervisor.sh:ro
+      - ./boot_gate.sh:/gate.sh:ro
+      # host state
+      - ${MODELS_DIR:-/models}:/models:ro
+      - ${SATA_DIR:-/mnt/lmcache_sata}:/mnt/lmcache_sata
+      - ${CACHE_DIR:-./cache}/p:/cache_p
+      - ${CACHE_DIR:-./cache}/d:/cache_d
+      - ${LOGS_DIR:-./logs}:/logs
+      # NOTE: the gfx906 python overlays (KV auto-sizer, FA gather fixes) and the W4A8
+      # kernel + its ABI-locked loader are IN the image. They are deliberately not
+      # bind-mounted: the .so and loader must never desync.
+    environment:
+      MODEL: "${MODEL:?set MODEL in your env file}"
+      MODEL_ID: "${MODEL_ID:-Qwen-27B}"
+      PORT: "${PORT:-8500}"
+      GPU_P: "${GPU_P:-0,1}"
+      GPU_D: "${GPU_D:-2,3}"
+      CPUS_P: "${CPUS_P:-0-8,36-44}"
+      CPUS_D: "${CPUS_D:-9-17,45-53}"
+      CPUS_PROXY: "${CPUS_PROXY:-17,53}"
+      GFX906_FA_KV_SLOT: "${GFX906_FA_KV_SLOT:-k8v4}"
+      FLASH_ATTENTION_TRITON_AMD_ENABLE: "TRUE"
+      VLLM_USE_V2_MODEL_RUNNER: "1"
+      VLLM_GFX906_BANNER: "1"
+      # tiny GEMV / rows / pg split. GEMV_MAX_M=8 keeps m=1..8 on the fixed tiny path,
+      # 9..64 on the rows kernel, >64 on the per-group staging GEMM.
+      VLLM_W4A8_GEMV_MAX_M: "${VLLM_W4A8_GEMV_MAX_M:-8}"
+      # KV utilisation: the sizer derives every term from this envelope. GMU/GMU_D are
+      # NOT read by the supervisor (it only interpolates KV_P/KV_D) — do not set them.
+      KV_P: "--gpu-memory-utilization ${KV_UTIL_P:-0.92}"
+      KV_D: "--gpu-memory-utilization ${KV_UTIL_D:-0.95}"
+      MAXLEN: "${MAXLEN:-262144}"
+      SEQS_P: "${SEQS_P:-8}"
+      SEQS_D: "${SEQS_D:-8}"
+      MAXBATCH_P: "${MAXBATCH_P:-3872}"
+      MAXBATCH_D: "${MAXBATCH_D:-1936}"
+      LONG_PREFILL_P: "${LONG_PREFILL_P:-1936}"
+      # spec decode: "" = off. DFlash2 = {"method":"dflash","model":"...","num_speculative_tokens":7,...}
+      SPEC_P: "${SPEC_P:-}"
+      SPEC_D: "${SPEC_D:-}"
+      # traffic gate bounds — a tripwire, independent of the sizer on purpose
+      GATE_KV_MIN: "${GATE_KV_MIN:-250000}"
+      GATE_KV_MAX: "${GATE_KV_MAX:-1200000}"
+      GATE_LADDER: "${GATE_LADDER:-2048,8192}"
+      POST_GATE_LADDER: "${POST_GATE_LADDER:-2048}"
+      EXEC_TIMEOUT: "${EXEC_TIMEOUT:-3600}"
+      MOONCAKE_ABORT_TIMEOUT: "${MOONCAKE_ABORT_TIMEOUT:-7200}"
+      MOONCAKE_CONFIG_PATH: "/mc/mooncake.json"
+      VLLM_MOONCAKE_DISK_STAGING_USABLE_RATIO: "${DISK_STAGING_RATIO:-0.25}"
+      MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES: "${ENGINE_OFFLOAD_BUFFER_BYTES:-4294967296}"
+      MC_RPC_TIMEOUT_MS: "${MC_RPC_TIMEOUT_MS:-10000}"
+      MOONCAKE_OFFLOAD_CLIENT_BUFFER_GC_INTERVAL_SECONDS: "1"
+      # custom allreduce is DISABLED (CAR_D=0); both engines run --disable-custom-all-reduce
+      CAR_D: "0"
+      CAR_SHM: "car_split_d"
+      CAR_CAP_MODE: "7"
+      CAR_EAGER: "0"
+      CAR_DEBUG: "1"
+      STAGGER: "${STAGGER:-60}"
+      NCCL_SOCKET_IFNAME: "lo"
+      GLOO_SOCKET_IFNAME: "lo"
+      NCCL_IB_DISABLE: "1"
+      NCCL_P2P_LEVEL: "PIX"
