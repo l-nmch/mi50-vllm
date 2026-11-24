@@ -215,7 +215,8 @@ def _apply_body(
     # columns past C). Every production shape is 64-aligned (2048/2560/8704/75968...).
     if (W4A8_GEMV_MAX_M < m <= W4A8_GEMV_ROWS_MAX
             and out.shape[-1] % 64 == 0 and k % 512 == 0
-            and os.getenv("VLLM_W4A8_ROWS8", "1") != "0"):
+            and os.getenv("VLLM_W4A8_ROWS8", "1") != "0"
+            and hasattr(lib, "w4a8_gemv_rows8")):  # the shipped .so may not carry it
         # WHOLE 8-ROW BLOCKS, not m rows. `chunk_step_w4a8f<BM>` loops m=0..7
         # UNCONDITIONALLY and reads `Ar + m*K` and `rs[m*NG+g]` with no knowledge of
         # `active`; on a tail block (M % 8 != 0) that reads 7 rows past an m-row aqp/rsg.
