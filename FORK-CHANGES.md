@@ -133,12 +133,16 @@ _No env._
 **FA gather reuse** — reuses the preallocated gather buffer instead of allocating 220-266 MiB per call; fixes `free:0` OOM on concurrent long prefills.
 _No env._
 
-**W4A8 kernels** (GPTQ 4-bit, automatic on load) — lane-col GEMV for m<=8, rows kernel 9..64, per-group GEMM above.
+**W4A8 kernels** (GPTQ 4-bit g128, automatic on load) — `w4a8_col`: lane-col GEMV for m<=8, rows kernel 9..64, per-group GEMM above.
 _`VLLM_W4A8_GEMV_MAX_M` (default 8) — the GEMV cutoff. `=0` disables the GEMV and rows paths._
 
-**W8A8 kernels** (GPTQ INT8, automatic on load) — dot4 col + single layout.
-_`VLLM_GFX906_DOT4` (default `col`) — `=0` falls back to stock._
-_`VLLM_GFX906_SINGLE_LAYOUT` (default `1`) — `=0` disables the single-layout packing._
+**W8A8 kernels** (GPTQ INT8 g128, automatic on load) — `w8a8_col`: dot4 GEMM.
+_`VLLM_GFX906_DOT4` (default `col`) — `=0` falls back to stock. W8A8 only._
+
+**Both paths: column layout, single-copy weights.** Same default for W4A8 and W8A8.
+_`VLLM_GFX906_WEIGHT_RESIDENCY` (default `single`) — `dual` splits weights across ranks._
+_`VLLM_GFX906_SINGLE_LAYOUT` (default `1`) — `=0` is the same as `residency=dual`; applies to both paths._
+_`VLLM_GFX906_QUANT_PATH` (default `auto`) — force `w4a8_col`, `w8a8_col` or `stock`._
 
 **Loader fix** — the loader passes the real live row count (`Mact`), so the kernel never writes past `out[]`. Automatic.
 _No env._
