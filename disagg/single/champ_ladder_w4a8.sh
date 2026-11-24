@@ -21,7 +21,7 @@ set -uo pipefail
 NAME_SERVED=${1:-champ-ladder}
 PORT=${2:-8729}
 IMAGE=${IMAGE:-vllm-gfx906:0.31.0-dot4-tiled-dlwin}
-MODEL_PATH=${MODEL_PATH:-/models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR}
+MODEL_PATH=${MODEL_PATH:-/models/Qwen3.8-27B-W4A8-G128-GPTQ}
 DRAFT=${DRAFT:-/models/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR}
 UTIL=${UTIL:-0.92}; SEQS=${SEQS:-16}; BATCH=${BATCH:-4095}; MAXLEN=${MAXLEN:-262144}
 WT=${WT:-/srv/patch-stage/v031-merge-recon/wt/vllm/model_executor/models}
