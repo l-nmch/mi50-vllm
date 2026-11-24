@@ -196,3 +196,130 @@ Ask the human rather than guessing when:
   `KV_UTIL_*`) — that is a policy decision with a memory-safety consequence.
 - a benchmark lands well below the recorded champion — report the number and the config, do not start tuning.
 - anything requires editing `env/*.env` host paths, the image tag, or pushing to a remote.
+
+---
+
+## Environment reference — every variable the compose reads
+
+All 69 are listed here. Defaults shown are the compose defaults; set them in `env/<profile>.env`,
+`env/local.env`, or the shell. Group 1 is what you must change; the rest have working defaults.
+
+### 1. Hardware — the four cards
+
+| var | default | meaning |
+|---|---|---|
+| `GPU_P` | `0` | comma list of card IDs for the **prefill** role |
+| `GPU_D` | `1` | comma list of card IDs for the **decode** role |
+| `CPUS_P` / `CPUS_D` | `24-47` | CPU set for each engine (pin to the NUMA node of its cards) |
+| `CPUS_PROXY` | `0-7` | CPU set for the proxy |
+| `CPUSET_ENGINE` | `16-47` | CPU set for the store/engine containers |
+| `CPUSET_STORE` | `0-15` | CPU set for the Mooncake store |
+
+Two cards per role is the reference topology. A four-card box splits 0,1 → prefill and 2,3 → decode.
+On a 64-thread box each card usually owns one CCD (8 cores); confirm with `lscpu -e`.
+
+### 2. Model
+
+| var | default | meaning |
+|---|---|---|
+| `MODEL_ID` | (profile) | path **inside** the container, e.g. `/models/Qwen3.8-27B-GPTQ-Int4` |
+| `MODELS_DIR` | `/models` | host dir mounted to `/models`, read-only |
+| `CACHE_DIR` | `./cache` | host dir for compiled-graph and sizer caches |
+| `LOGS_DIR` | `./logs` | host dir for engine logs |
+
+### 3. Engine shape
+
+| var | default | meaning |
+|---|---|---|
+| `SEQS_P` / `SEQS_D` | `8` / `16` | max concurrent sequences per role |
+| `MAXBATCH_P` / `MAXBATCH_D` | `4096` / `2048` | max batched tokens per step |
+| `KV_UTIL_P` / `KV_UTIL_D` | `0.92` / `0.95` | fraction of the card the KV pool may claim |
+| `LONG_PREFILL_P` | `8192` | prefill length above which the long path is used |
+| `STAGGER` | `0` | seconds to wait between starting the two roles |
+| `VLLM_USE_V2_MODEL_RUNNER` | `1` | use the v2 runner (leave on) |
+| `VLLM_GFX906_BANNER` | `1` | print the gfx906 banner (harmless; `0` to silence) |
+| `FLASH_ATTENTION_TRITON_AMD_ENABLE` | `TRUE` | required for the Triton FA path |
+
+`KV_UTIL_*` is a *fraction*, not bytes. The sizer turns it into a token count. Pushing it to
+`1.0` does not give you more KV — it makes the boot gate refuse, because the non-KV terms
+(weights, graph capture, FA workspace) still have to fit.
+
+### 4. KV codec
+
+| var | default | meaning |
+|---|---|---|
+| `GFX906_FA_KV_SLOT` | `k8v4` | KV cell format. `k16v16` (1024 B) / `k8v16` (784) / `k8v8` (544) / `k8v4` (416) per head-token. Legacy words `off`/`fp16`/`int8`/`q4` accepted. **Unset means `k16v16` — no packing.** |
+
+### 5. Mooncake — the disaggregation transport
+
+Mooncake moves KV from the prefill cards to the decode cards over RDMA. It is **baked into the
+image** (`mooncake_master`, `mooncake_client`, `mooncake_http_metadata_server` in `/usr/local/bin`,
+plus the `mooncake` python module) — there is nothing to build or install.
+
+Three processes, and the compose brings up all three:
+
+- **store** (`entrypoint: mooncake_master`) — the KV staging store
+- **proxy** (`mooncake_connector_proxy.py`) — the front door both engines talk to
+- **engines** — each loads `mooncake_connector.py` via `MOONCAKE_CONFIG_PATH`
+
+| var | default | meaning |
+|---|---|---|
+| `MOONCAKE_CONFIG_PATH` | `/mc/mooncake.json` | connector config, bind-mounted from `mooncake_disagg.json` |
+| `MC_RPC_TIMEOUT_MS` | `10000` | RPC timeout between connector and store |
+| `MOONCAKE_ABORT_TIMEOUT` | `7200` | seconds before an in-flight transfer is aborted |
+| `OFFLOAD_TOTAL_BYTES` | `1342177280000` | total size of the disk-backed staging store (1.34 TB) |
+| `DISK_STAGING_RATIO` | `0.25` | fraction of the staging disk the engine may use |
+| `ENGINE_OFFLOAD_BUFFER_BYTES` | `4294967296` | per-engine offload ring (4 GiB) |
+| `OFFLOAD_LOCAL_BUFFER_BYTES` | `1342177280` | store-side local buffer (1.28 GiB) |
+
+Store internals — only touch these if you are chasing eviction behaviour:
+
+| var | default |
+|---|---|
+| `MOONCAKE_OFFLOAD_FILE_STORAGE_PATH` | `/data/file_storage` |
+| `MOONCAKE_OFFLOAD_STORAGE_BACKEND_DESCRIPTOR` | `bucket_storage_backend` |
+| `MOONCAKE_OFFLOAD_TOTAL_SIZE_LIMIT_BYTES` | `${OFFLOAD_TOTAL_BYTES}` |
+| `MOONCAKE_OFFLOAD_BUCKET_MAX_TOTAL_SIZE` | `${OFFLOAD_TOTAL_BYTES}` |
+| `MOONCAKE_OFFLOAD_BUCKET_MAX_PHYSICAL_BYTES` | `${OFFLOAD_TOTAL_BYTES}` |
+| `MOONCAKE_OFFLOAD_BUCKET_EVICTION_POLICY` | `fifo` |
+| `MOONCAKE_OFFLOAD_DISK_EVICTION_HIGH_WATERMARK_RATIO` | `0.85` |
+| `MOONCAKE_OFFLOAD_DISK_EVICTION_LOW_WATERMARK_RATIO` | `0.75` |
+| `MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES` | `${OFFLOAD_LOCAL_BUFFER_BYTES}` |
+| `MOONCAKE_OFFLOAD_CLIENT_BUFFER_GC_TTL_MS` | `30000` |
+| `MOONCAKE_OFFLOAD_CLIENT_BUFFER_GC_INTERVAL_SECONDS` | `1` |
+| `VLLM_MOONCAKE_DISK_STAGING_USABLE_RATIO` | `${DISK_STAGING_RATIO}` |
+
+**Sizing rule:** the staging store must exceed one full request's KV at your target context,
+otherwise a single long prompt has nowhere to land and the transfer stalls until
+`MOONCAKE_ABORT_TIMEOUT`. The 1.34 TB default assumes a 262k context.
+
+### 6. Transport / collectives
+
+| var | default | meaning |
+|---|---|---|
+| `NCCL_SOCKET_IFNAME` | `lo` | NIC for NCCL. **Set to your real interface** for multi-node; `lo` is correct for one box |
+| `NCCL_P2P_LEVEL` | `SYS` | P2P level; `SYS` for xGMI-connected cards |
+| `NCCL_IB_DISABLE` | `1` | no InfiniBand on these cards |
+| `GLOO_SOCKET_IFNAME` | `lo` | same, for the gloo control plane |
+| `SEGMENT_SIZE` | `1048576` | transfer segment size |
+| `MMAP_ARENA_BYTES` | `1073741824` | shared-memory arena for the connector |
+| `EXEC_TIMEOUT` | `600` | per-request engine timeout |
+
+### 7. Boot gate
+
+| var | default | meaning |
+|---|---|---|
+| `GATE_KV_MIN` | `250000` | fail the boot if the KV pool is below this |
+| `GATE_LADDER` | `2048,8192` | prompt sizes the gate exercises before allowing traffic |
+| `POST_GATE_LADDER` | `2048` | ladder re-run after the gate passes |
+
+The gate exists because the auto-sizer has silently produced bad pools before. If it refuses,
+read the printed KV number and the cap — do not just raise the cap.
+
+### 8. Custom allreduce — off by default
+
+The CAR lane is legacy and **disabled**; these exist only so old launchers still parse.
+
+`CAR_CAP_MODE`, `CAR_D`, `CAR_DEBUG`, `CAR_EAGER`, `CAR_SHM` — leave unset.
+`VLLM_W4A8_GEMV_MAX_M` (default `8`) belongs to the W4A8 kernel, not CAR: GEMV for m≤8,
+rows kernel 9..64, per-group GEMM above. `=0` disables the GEMV and rows paths.
