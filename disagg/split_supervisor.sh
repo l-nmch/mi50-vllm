@@ -63,7 +63,8 @@ COMMON="--served-model-name $MODEL_ID --tensor-parallel-size 2 --dtype float16 \
 --enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3"
 
 # CAR (2026-11-07): optional custom all-reduce on the DECODE role only. CAR_D=1 enables it and drops
-# --disable-custom-all-reduce for that role; the F1-guarded platforms/rocm.py must be mounted (CAR_PATCH=1).
+# --disable-custom-all-reduce for that role. Custom allreduce is NOT shipped in this stack:
+# no platforms/rocm.py patch is mounted and CAR_PATCH stays 0.
 # Empty CAR_ENV_D / the flag variable expand inside the heredocs below, so the stock line is unchanged when off.
 CAR_FLAG_D="--disable-custom-all-reduce"
 CAR_ENV_D=""
