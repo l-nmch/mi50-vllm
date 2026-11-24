@@ -266,3 +266,7 @@ gfx906_fa_launcher*.hipi
 gfx906_fa_launcher*.o
 gfx906_fa_launcher*.s
 gfx906_fa_launcher*.out*
+
+# disagg serving profiles are configuration, not a virtualenv (the env/ rule above is for venvs)
+!disagg/env/
+!disagg/env/*.env

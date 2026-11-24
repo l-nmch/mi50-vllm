@@ -122,3 +122,24 @@ docker run --rm --entrypoint python3 v31-dflash:1.39-kv-multikv -c \
 | PLE int4 table (30 GiB) | `/srv/models/ple-quant-ours/ples_int4` |
 | launchers + proxy (`llama_swap_split_multikv.sh`, `disagg_proxy_health.py`, `split.env`) | `nvme2/src/p2p-tools` (separate repo, Gitea `bradgharrison/p2p-tools`) — the two image-side p2p files are now vendored in `docker/mc0314/` |
 | llama-swap config | `nvme2/repos/llama-swap` → Gitea `bradgharrison/llama-swap` |
+
+## v1.45 — mi50-vllm:1.45 (2026-11-24, feat/disagg-release)
+
+The first image whose gfx906 kernels are all built from this repo rather than copied in,
+and the first under a repo-matching tag (`mi50-vllm:1.45`) instead of the `v31-dflash` chain.
+
+```
+docker build -f images/v31-dflash/Dockerfile.kernels \
+  --build-arg BASE=v31-dflash:1.44-w4a8pg-mactfix \
+  -t mi50-vllm:1.45 .
+```
+
+Builds from `bench/` with `hipcc -O3 --offload-arch=gfx906 --shared -fPIC`:
+`w4a8_lanecol.so`, `dot4_serve.so`, `w4a8_pg.so`. Replaces a recipe that COPYed a
+prebuilt `w4a8_pg.so` with no source of record.
+
+The W4A8 loader is installed once and copied to both site-packages and
+`/opt/gfx906-overlays` with a `cmp` + `Mact` assertion, so the two can never diverge.
+Verified: 11.6 GB, all three kernels present, both loader copies identical with Mact,
+both mooncake binaries in the image (so the store tier needs no second tag), and
+`disagg/setup.sh --check` returns READY with 0 FAIL.
