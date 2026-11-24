@@ -142,6 +142,7 @@ services:
       # tiny GEMV / rows / pg split. GEMV_MAX_M=8 keeps m=1..8 on the fixed tiny path,
       # 9..64 on the rows kernel, >64 on the per-group staging GEMM.
       VLLM_W4A8_GEMV_MAX_M: "${VLLM_W4A8_GEMV_MAX_M:-8}"
+      VLLM_W4A8_ROWS8: "${VLLM_W4A8_ROWS8:-1}"
       # KV utilisation: the sizer derives every term from this envelope. GMU/GMU_D are
       # NOT read by the supervisor (it only interpolates KV_P/KV_D) — do not set them.
       KV_P: "--gpu-memory-utilization ${KV_UTIL_P:-0.92}"
