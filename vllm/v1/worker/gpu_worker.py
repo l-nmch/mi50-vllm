@@ -104,6 +104,40 @@ from .utils import request_memory
 logger = init_logger(__name__)
 
 
+def _gfx906_graph_key(self) -> str:
+    """Fingerprint of everything that changes the captured graph set.
+
+    Module-level (not a closure) because both the sizing pass and the post-capture
+    persist path must key the same file identically.
+    """
+    spec = getattr(self.vllm_config, "speculative_config", None)
+    par = self.vllm_config.parallel_config
+    return "|".join((
+        str(getattr(self.model_config, "model", "")),
+        "tp=%d" % int(getattr(par, "tensor_parallel_size", 1)),
+        "seqs=%d" % int(self.scheduler_config.max_num_seqs),
+        "batch=%d" % int(getattr(self.scheduler_config, "max_num_batched_tokens", 0) or 0),
+        "ns=%d" % int(getattr(spec, "num_speculative_tokens", 0) or 0),
+        "mode=%s" % str(getattr(
+            self.vllm_config.compilation_config.cudagraph_mode, "name", "?")),
+    ))
+
+
+def _gfx906_graph_family(key: str) -> str:
+    """Key with the shape-dependent parts removed (seqs/batch/ctx).
+
+    Graph memory is a function of the captured batch/seq shapes, so two keys that
+    differ only in seqs/batch are close (0.51 vs 0.62 GiB measured); differing in
+    max_model_len is irrelevant. Used for the conservative cache-miss fallback.
+    """
+    return "|".join(
+        seg for seg in key.split("|")
+        if not seg.startswith(("seqs=", "batch=", "ctx="))
+    )
+
+
+
+
 def _num_workspace_lanes(vllm_config: VllmConfig, use_v2_model_runner: bool) -> int:
     spec_config = vllm_config.speculative_config
     return (
@@ -691,211 +725,162 @@ class Worker(WorkerBase):
         # runtime peaks (spec sampler JIT ~2 GiB observed on gfx906) plus the
         # ~1-1.5 GiB container/ROCm baseline the snapshot cannot see; 4 GiB
         # total reproduces the proven pin-8 budget automatically.
-        non_kv_accounted = (
-            profile_result.non_kv_cache_memory + cudagraph_memory_estimate_applied
-        )
+        # ------------------------------------------------------------------
+        # gfx906 KV sizing (2026-11-08). EVERY TERM IS DERIVED. No launch env.
+        #
+        #   pool = requested
+        #        - non_kv_cache_memory        stock: measured in memory_profiling()
+        #        - graph reserve              measured ACTUAL capture, persisted per full
+        #                                     config fingerprint (re-measured when it changes)
+        #        - FA long-context workspace  backend geometry for THIS ctx/seqs — it
+        #                                     already includes the kv-split transient
+        #        - KV-store staging           the connector's own declared local_buffer_size
+        #                                     (it allocates that AFTER this function returns)
+        #
+        # The (1 - gpu_memory_utilization) margin stays free for the ROCm context and
+        # allocator slack. Nothing else is subtracted, and nothing is hand-typed.
+        # ------------------------------------------------------------------
+        non_kv_accounted = profile_result.non_kv_cache_memory
         available = max(self.requested_memory - non_kv_accounted, 0)
+
         if current_platform.is_rocm():
-            try:
-                from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl
+            import json as _json
 
-                free_now, total_now = torch.cuda.mem_get_info()
-                real_consumed = max(self.init_snapshot.free_memory - free_now, 0)
-                # (a) the gfx906 FA's lazy long-context working set (K/V
-                #     gather buffers + kv_split transient), computed from the
-                #     geometry the impl registered at build time (#16.3);
-                #     it is allocated AFTER the KV pool, so it must be
-                #     reserved up front (see the FA's M3/F3 headroom note).
-                #     x2 generations: the FA keeps up to two resident
-                #     capture-baked generations ("retired ... stays
-                #     resident"; expected <= 1 retired) because the target
-                #     and draft attention geometries differ in width; both
-                #     are live during the capture sequence.
-                # Scheduling concurrency and long-context reservation are different
-                # questions: max_num_seqs is how many requests may run at once, while the
-                # gather working set only has to cover the number of SIMULTANEOUS
-                # max-context streams we promise. Pin the latter with
-                # GFX906_FA_GATHER_MAX_SEQS so raising slots for small sessions does not
-                # inflate the reserve and shrink the KV pool.
-                _gather_seqs = int(
-                    os.environ.get(
-                        "GFX906_FA_GATHER_MAX_SEQS",
-                        self.scheduler_config.max_num_seqs,
-                    )
-                    or self.scheduler_config.max_num_seqs
+            from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl
+
+            def _gfx906_graph_reserve(self):
+                """Measured graph cost, self-correcting.
+
+                The first boot of a fingerprint uses stock's estimate when it exists,
+                else the util margin; the real capture then persists its exact footprint
+                under the fingerprint, and any config change re-measures automatically.
+                """
+                key = _gfx906_graph_key(self)
+                path = os.path.join(
+                    os.environ.get("VLLM_CACHE_ROOT", "/tmp"),
+                    "gfx906_cudagraph_reserve.json",
                 )
-                # One generation, not two: with preallocation on (the default) the buffer is
-                # allocated at full size at boot and _ensure_gather_buffers always reuses it, so
-                # the 2x growth transient this used to cover no longer exists. Leaving the 2x in
-                # place withheld ~1.5 GiB/card that nothing ever allocated ("only using 28 GB").
-                _prealloc_on = os.environ.get("GFX906_FA_PREALLOC_GATHER", "1") != "0"
-                _gen = Gfx906FAImpl.gather_reserve_bytes(
-                    num_seqs=_gather_seqs,
-                    max_model_len=self.model_config.max_model_len,
-                )
-                fa_reserve = _gen if _prealloc_on else 2 * _gen
-                # (b) small, documented platform reserves the profile cannot
-                #     see: the container/ROCm context baseline plus allocator
-                #     fragmentation. The legacy manual safety knob remains an
-                #     additional (normally unset) override.
-                platform_reserve = int(
-                    os.environ.get("VLLM_GFX906_KV_PLATFORM_RESERVE_BYTES", 1 << 30)
-                ) + int(os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", 0))
-                frag_reserve = int(
-                    os.environ.get("VLLM_GFX906_KV_FRAG_RESERVE_BYTES", 1 << 29)
-                )
-                # (c) post-sizing growth: the real CUDA-graph captures and the
-                #     late-boot stages allocate AFTER the KV pool and are not
-                #     visible to this snapshot (they are what the disabled
-                #     estimate pass used to stand in for). Measured value on
-                #     this configuration (27B-PTQR + factory draft, TP4,
-                #     262144/seq16, capture list [1..128]): ~3.1 GiB
-                #     (total-drawn at the FA demand minus the construction
-                #     here minus the container baseline). Datasheet-style:
-                #     override per config via the env.
-                capture_reserve = int(
-                    os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES", 3 << 30)
-                )
-                # (d) the GPTQ dequant scratch (`temp_dq`): weight-shaped,
-                #     allocated at the first quantized GEMM, sized by the
-                #     LARGEST weight matrix (the lm_head: vocab x hidden x 2
-                #     bytes ~ 2.4 GiB on this model; the project's own
-                #     root-cause note lists it among the unprofiled headroom
-                #     consumers). Computed from the model config (the VL
-                #     wrapper keeps the text dims under text_config).
                 try:
-                    _hf = self.model_config.hf_config
-                    _txt = getattr(_hf, "text_config", _hf)
-                    _vocab = getattr(_txt, "vocab_size", 0) or getattr(
-                        _hf, "vocab_size", 0
-                    )
-                    _hidden = getattr(_txt, "hidden_size", 0) or getattr(
-                        _hf, "hidden_size", 0
-                    )
-                    quant_scratch = int(
-                        os.environ.get(
-                            "VLLM_GFX906_KV_QUANT_SCRATCH_BYTES",
-                            _vocab * _hidden * 2,
-                        )
-                    )
+                    with open(path) as _fh:
+                        _d = _json.load(_fh)
+                    if _d.get("key") == key and int(_d.get("bytes", 0)) > 0:
+                        return int(_d["bytes"]), "measured-actual"
+                    # Miss: prefer the largest sibling measurement for the same
+                    # model/tp/spec/mode family over the 4 GiB margin floor.
+                    _hist = dict(_d.get("history") or {})
+                    if _d.get("key") and int(_d.get("bytes", 0)) > 0:
+                        _hist.setdefault(_d["key"], int(_d["bytes"]))
+                    _fam = _gfx906_graph_family(key)
+                    _sib = {
+                        _k: int(_v)
+                        for _k, _v in _hist.items()
+                        if int(_v) > 0 and _gfx906_graph_family(_k) == _fam
+                    }
+                    if _sib:
+                        _bk = max(_sib, key=lambda _x: _sib[_x])
+                        return int(_sib[_bk]), "sibling-measured %s" % _bk
                 except Exception:
-                    quant_scratch = int(
-                        os.environ.get("VLLM_GFX906_KV_QUANT_SCRATCH_BYTES", 0)
-                    )
-                # ---- gfx906 KV sizing: measured, not assumed ----------------------
-                # (a) CUDA-graph reserve: use upstream's own measured estimate
-                #     (profile_cudagraph_memory(); VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS
-                #     defaults on). Falls back to the unused (1 - util) margin, which is the
-                #     same quantity upstream's util-budget formula implicitly provides.
-                _cudagraph_measured = int(getattr(self, "cudagraph_memory_estimate", 0))
-                # The upstream estimator cannot answer at sizing time: it needs the cudagraph
-                # capture descriptors, which are derived from the KV cache config that does not
-                # exist yet. So: measure ONCE at capture (below), persist it keyed by everything
-                # that changes the shape count, and reuse it on the next boot. Until a config
-                # has been measured once, hold back a conservative floor instead of a guess.
-                import json as _json
-
-                def _cg_key_of(self):
-                    return "%s|seqs=%d|mode=%s" % (
-                        getattr(self.model_config, "model", ""),
-                        int(self.scheduler_config.max_num_seqs),
-                        str(getattr(self.vllm_config.compilation_config.cudagraph_mode, "name", "?")),
-                    )
-
-                _cg_key = _cg_key_of(self)
-                _cg_path = os.path.join(
-                    os.environ.get("VLLM_CACHE_ROOT", "/tmp"), "gfx906_cudagraph_reserve.json"
+                    pass
+                if int(getattr(self, "cudagraph_memory_estimate", 0) or 0) > 0:
+                    return int(self.cudagraph_memory_estimate), "stock-estimate"
+                _floor = int(
+                    int(getattr(self.init_snapshot, "total_memory", 0))
+                    * max(0.0, 1.0 - float(self.cache_config.gpu_memory_utilization))
                 )
-                _cg_persisted = 0
-                try:
-                    with open(_cg_path) as _fh:
-                        _cg_d = _json.load(_fh)
-                    if _cg_d.get("key") == _cg_key:
-                        _cg_persisted = int(_cg_d.get("bytes", 0))
-                except Exception:
-                    _cg_persisted = 0
+                return max(_floor, 4 << 30), "unmeasured->margin floor (measured this boot)"
 
-                if _cudagraph_measured > 0:
-                    _capture_default = _cudagraph_measured
-                    _capture_source = "measured(profile_cudagraph_memory)"
-                elif _cg_persisted > 0:
-                    _capture_default = _cg_persisted
-                    _capture_source = "measured-persisted [%s]" % _cg_key
+            def _kv_store_staging(self):
+                """Connector staging bytes that land in DEVICE memory, or 0.
+
+                Mooncake allocates `local_buffer_size` as a client-side staging buffer.
+                It is device-resident only when the client is bound to a device
+                (`device_name` set, i.e. a VRAM segment); with a host transport
+                (`protocol: tcp/rdma`, `device_name: ""`) it is host memory and must
+                NOT be deducted from the GPU budget. The connector's own config decides.
+                """
+                cfg_path = os.environ.get("MOONCAKE_CONFIG_PATH")
+                if not cfg_path:
+                    return 0, "no store connector"
+                try:
+                    with open(cfg_path) as _fh:
+                        _cfg = _json.load(_fh)
+                except Exception:
+                    return 0, "connector config unreadable"
+                if str(_cfg.get("mode", "")) not in ("standalone-store", "store", "mooncake"):
+                    return 0, "store disabled"
+                _raw = _cfg.get("local_buffer_size", 0)
+                if isinstance(_raw, str):
+                    _mult = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
+                    _sx = _raw.strip().lower()
+                    try:
+                        _size = int(float(_sx[:-1]) * _mult[_sx[-1]]) if _sx[-1] in _mult else int(_sx)
+                    except Exception:
+                        _size = 0
                 else:
-                    _capture_default = max(
-                        int(
-                            getattr(self.init_snapshot, "total_memory", 0)
-                            * max(0.0, 1.0 - float(self.cache_config.gpu_memory_utilization))
-                        ),
-                        4 << 30,  # unmeasured: never gamble the pool on a shape-count guess
-                    )
-                    _capture_source = "CONSERVATIVE floor (unmeasured config; measured this boot)"
-                capture_reserve = int(
-                    os.environ.get("VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES") or _capture_default
-                )
-                # (b) GPTQ temp_dq: lazy, allocates out of the same post-pool slack; upstream
-                #     reserves nothing for it. Keep the knob but default to zero.
-                quant_scratch = int(
-                    os.environ.get("VLLM_GFX906_KV_QUANT_SCRATCH_BYTES", "0")
-                )
-                logger.info(
-                    "gfx906 KV provenance: capture_reserve=%d B (%s), quant_scratch=%d B, "
-                    "fa_reserve=%d B, platform=%d B, fragmentation=%d B",
-                    capture_reserve, _capture_source, quant_scratch,
-                    int(fa_reserve), int(platform_reserve), int(frag_reserve),
-                )
-                # -------------------------------------------------------------------
+                    _size = int(_raw or 0)
+                _dev = str(_cfg.get("device_name", "") or "").strip()
+                if not _dev:
+                    return 0, "host-resident (device_name unset) %.2f GiB not deducted" % (
+                        _size / (1 << 30))
+                return _size, "VRAM segment on %s" % _dev
 
-                # BUDGET-DRIVEN (2026-11-04): the user's gpu_memory_utilization IS the cap.
-                # Everything below is subtracted from that budget, not from the device total, and
-                # platform/fragmentation are no longer deducted on top (they live inside the
-                # (1 - util) margin). Set GMU=0.95 -> the pool fills to 95 % of the card.
-                _util = float(self.cache_config.gpu_memory_utilization)
-                _budget = int(total_now * _util)
-                _kvsplit_reserve = int(
-                    os.environ.get("GFX906_FA_KVSPLIT_MAX_BYTES", str(512 * 1024 * 1024))
-                    or (512 * 1024 * 1024)
+            fa_ws = int(
+                Gfx906FAImpl.gather_reserve_bytes(
+                    num_seqs=int(self.scheduler_config.max_num_seqs),
+                    max_model_len=int(self.model_config.max_model_len),
+                    spec_tokens=int(getattr(
+                        getattr(self.vllm_config, "speculative_config", None),
+                        "num_speculative_tokens", 0) or 0),
                 )
-                available_physical = max(
-                    _budget
-                    - real_consumed
-                    - fa_reserve
-                    - capture_reserve
-                    - quant_scratch
-                    - _kvsplit_reserve
-                    - int(os.environ.get("VLLM_GFX906_KV_SAFETY_BYTES", "0") or 0),
-                    0,
+            )
+            graph_ws, graph_src = _gfx906_graph_reserve(self)
+            store_ws, store_src = _kv_store_staging(self)
+            # Pre-existing non-torch device memory (ROCm/HIP context, driver pools).
+            # It is INSIDE the card but OUTSIDE total_consumed (a free-memory delta),
+            # so leaving it to the (1-util) margin over-commits whenever the pool is
+            # sized to fill the budget: measured 1.45 GiB here, and the 576 MiB
+            # activation that failed had no room left. Measured at init -> a real term.
+            baseline_ws = int(getattr(self.init_snapshot, "non_torch_memory", 0) or 0)
+
+            _retired = [
+                _n
+                for _n in (
+                    "VLLM_GFX906_KV_SAFETY_BYTES",
+                    "VLLM_GFX906_KV_PLATFORM_RESERVE_BYTES",
+                    "VLLM_GFX906_KV_FRAG_RESERVE_BYTES",
+                    "VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES",
+                    "VLLM_GFX906_KV_QUANT_SCRATCH_BYTES",
+                    "GFX906_FA_KVSPLIT_MAX_BYTES",
+                    "GFX906_FA_GATHER_MAX_SEQS",
                 )
-                logger.info(
-                    "gfx906 KV sizing: budget-driven (util=%.3f -> %.2f GiB); "
-                    "budget - weights - gather - capture - kvsplit - safety = %.2f GiB pool",
-                    _util,
-                    _budget / (1 << 30),
-                    available_physical / (1 << 30),
-                )
-                available = min(available, available_physical)
-                logger.info_once(
-                    "gfx906 KV sizing (#16.3): budget-available %s GiB vs "
-                    "physical-available %s GiB (real consumed %s GiB; FA "
-                    "working-set reserve %s GiB; platform %s GiB; "
-                    "fragmentation %s GiB; capture reserve %s GiB; quant "
-                    "scratch %s GiB) -> sizing from %s GiB",
-                    format_gib(max(self.requested_memory - non_kv_accounted, 0)),
-                    format_gib(available_physical),
-                    format_gib(real_consumed),
-                    format_gib(fa_reserve),
-                    format_gib(platform_reserve),
-                    format_gib(frag_reserve),
-                    format_gib(capture_reserve),
-                    format_gib(quant_scratch),
-                    format_gib(available),
-                )
-            except Exception as exc:  # noqa: BLE001 - fall back to the budget math
+                if os.environ.get(_n)
+            ]
+            if _retired:
                 logger.warning(
-                    "gfx906 KV sizing (#16.3) unavailable (%s); using the "
-                    "budget math only",
-                    exc,
+                    "gfx906: ignoring retired sizing env(s) %s — every term is derived "
+                    "from measurements, backend geometry and the connector's own config",
+                    ", ".join(_retired),
                 )
+
+            _pool = max(available - graph_ws - fa_ws - store_ws - baseline_ws, 0)
+            logger.info(
+                "gfx906 KV sizing: requested %.2f GiB = non-KV %.2f (measured) "
+                "+ graphs %.2f (%s) + FA workspace %.2f (geometry: %d seqs x %d ctx, "
+                "incl. kv-split) + store staging %.2f (%s) "
+                "+ baseline %.2f (non-torch at init) + pool %.2f GiB",
+                self.requested_memory / (1 << 30),
+                non_kv_accounted / (1 << 30),
+                graph_ws / (1 << 30),
+                graph_src,
+                fa_ws / (1 << 30),
+                int(self.scheduler_config.max_num_seqs),
+                int(self.model_config.max_model_len),
+                store_ws / (1 << 30),
+                store_src,
+                baseline_ws / (1 << 30),
+                _pool / (1 << 30),
+            )
+            available = _pool
 
         self.available_kv_cache_memory_bytes = available
 
@@ -1115,6 +1100,9 @@ class Worker(WorkerBase):
                         _gseqs,
                         int(self.model_config.max_model_len),
                         _torch.device("cuda", _torch.cuda.current_device()),
+                        spec_tokens=int(getattr(
+                            getattr(self.vllm_config, "speculative_config", None),
+                            "num_speculative_tokens", 0) or 0),
                     )
                     logger.info(
                         "gfx906 gather preallocated: %.2f GiB (%d seqs x %d ctx)",
@@ -1125,21 +1113,46 @@ class Worker(WorkerBase):
                 except Exception as _ge:
                     logger.warning("gfx906 gather preallocate skipped: %s", _ge)
                 cuda_graph_memory_bytes = self.model_runner.capture_model()
+                # capture_model()'s return includes everything allocated inside the
+                # capture context (the FA gather prealloc lives there), so using it as
+                # the graph reserve double-counts 1-2 GiB. Ask torch what actually
+                # lives in graph-private pools — that IS the graph cost.
+                try:
+                    _st = _torch.cuda.memory_stats()
+                    _priv = int(_st.get("reserved_bytes.all.private_pool", 0) or 0)
+                    if _priv <= 0:
+                        _priv = int(_st.get("allocated_bytes.all.private_pool", 0) or 0)
+                    if 0 < _priv < int(cuda_graph_memory_bytes):
+                        logger.info(
+                            "gfx906 graph reserve: capture_model() reported %.2f GiB, "
+                            "torch private pools %.2f GiB -> using the private-pool figure",
+                            cuda_graph_memory_bytes / (1 << 30), _priv / (1 << 30))
+                        cuda_graph_memory_bytes = _priv
+                except Exception as _me:
+                    logger.warning("gfx906: private-pool probe failed (%s)", _me)
                 try:
                     import json as _json2
 
-                    _cg_key2 = "%s|seqs=%d|mode=%s" % (
-                        getattr(self.model_config, "model", ""),
-                        int(self.scheduler_config.max_num_seqs),
-                        str(getattr(self.vllm_config.compilation_config.cudagraph_mode, "name", "?")),
-                    )
+                    _cg_key2 = _gfx906_graph_key(self)
                     _cg_path2 = os.path.join(
                         os.environ.get("VLLM_CACHE_ROOT", "/tmp"),
                         "gfx906_cudagraph_reserve.json",
                     )
+                    try:
+                        with open(_cg_path2) as _fh2r:
+                            _hist2 = dict((_json2.load(_fh2r) or {}).get("history") or {})
+                    except Exception:
+                        _hist2 = {}
+                    _hist2[_cg_key2] = int(cuda_graph_memory_bytes)
+                    _hist2 = dict(sorted(_hist2.items(), key=lambda _kv: _kv[1])[-32:])
                     with open(_cg_path2, "w") as _fh2:
                         _json2.dump(
-                            {"key": _cg_key2, "bytes": int(cuda_graph_memory_bytes)}, _fh2
+                            {
+                                "key": _cg_key2,
+                                "bytes": int(cuda_graph_memory_bytes),
+                                "history": _hist2,
+                            },
+                            _fh2,
                         )
                     logger.info(
                         "gfx906 capture reserve persisted: %d B (%.2f GiB) for %s",
