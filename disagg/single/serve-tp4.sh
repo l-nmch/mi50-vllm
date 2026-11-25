@@ -47,7 +47,7 @@ docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 echo "== boot: $MODEL on TP4 (GPUs $GPU), util $UTIL, seqs $SEQS, len $MAXLEN"
 docker run -d --name "$CONTAINER" \
   --device=/dev/kfd --device=/dev/dri --group-add video --ipc host \
-  --network host --security_opt seccomp=unconfined \
+  --network host --security-opt seccomp=unconfined \
   -e HIP_VISIBLE_DEVICES="$GPU" \
   -e VLLM_DFLASH_DRAFT_DTYPE=fp32 \
   -e VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0 \
