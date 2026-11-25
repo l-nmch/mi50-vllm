@@ -3125,10 +3125,47 @@ class EngineArgs:
                 )
 
         if self.max_num_seqs is None:
-            self.max_num_seqs = default_max_num_seqs.get(
+            # gfx906 fork default. vLLM's stock default (256) reserves the FA
+            # gather arena at B=num_seqs x Sk=max_model_len, which at 262144
+            # context on a 32 GB MI50 is ~49 GiB - far more than the whole
+            # budget. The KV pool then clamps to 0 bytes and the engine refuses
+            # to start, so a plain `vllm serve` is a dead engine on this
+            # hardware. Cap the *default* at what the card can afford.
+            #
+            # Explicit --max-num-seqs always wins (this branch does not run).
+            # VLLM_GFX906_MAX_NUM_SEQS_DEFAULT tunes the default itself.
+            _stock_default = default_max_num_seqs.get(
                 usage_context,
                 SchedulerConfig.DEFAULT_MAX_NUM_SEQS,
             )
+            _env_default = os.environ.get("VLLM_GFX906_MAX_NUM_SEQS_DEFAULT")
+            if not _env_default:
+                _fork_default = 16
+            else:
+                try:
+                    _fork_default = int(_env_default)
+                except ValueError:
+                    raise ValueError(
+                        "VLLM_GFX906_MAX_NUM_SEQS_DEFAULT must be an integer, "
+                        f"got {_env_default!r}"
+                    ) from None
+                if _fork_default < 1:
+                    raise ValueError(
+                        "VLLM_GFX906_MAX_NUM_SEQS_DEFAULT must be >= 1, "
+                        f"got {_fork_default}"
+                    )
+            if _stock_default > _fork_default:
+                self.max_num_seqs = _fork_default
+                logger.info_once(
+                    "gfx906: defaulting max_num_seqs=%d (stock default %d would "
+                    "reserve far more FA gather workspace than this card has at "
+                    "this context). Pass --max-num-seqs, or set "
+                    "VLLM_GFX906_MAX_NUM_SEQS_DEFAULT, to override.",
+                    _fork_default,
+                    _stock_default,
+                )
+            else:
+                self.max_num_seqs = _stock_default
 
         # If throughput mode is set, double max_num_batched_tokens and max_num_seqs.
         if self.performance_mode == "throughput":
