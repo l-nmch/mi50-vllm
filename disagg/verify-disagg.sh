@@ -62,12 +62,22 @@ prev_down() {
   [ -n "$proj" ] || return 0
   for f in $(printf '%s' "$cfg" | tr ',' ' '); do
     if [ "$(cd "$(dirname "$f")" 2>/dev/null && pwd)/$(basename "$f")" = "$HERE/compose.yml" ]; then
-      docker compose -p "$proj" -f "$f" --env-file "$ENV_FILE" down 2>/dev/null || true
+      if [ "${STORE:-keep}" = "down" ]; then
+        docker compose -p "$proj" -f "$f" --env-file "$ENV_FILE" down 2>/dev/null || true
+      else
+        # Engines only. mc-master/mc-client carry restart:unless-stopped, and
+        # recreating the store every cycle costs a full re-registration on the
+        # next boot and puts a fresh variable into every benchmark.
+        docker compose -p "$proj" -f "$f" --env-file "$ENV_FILE" stop q27split 2>/dev/null || true
+        docker rm -f q27split >/dev/null 2>&1 || true
+      fi
     else
       docker compose -p "$proj" -f "$f" down 2>/dev/null || true
     fi
   done
-  for c in q27split mc-client mc-master; do
+  local names="q27split"
+  [ "${STORE:-keep}" = "down" ] && names="q27split mc-client mc-master"
+  for c in $names; do
     if docker inspect "$c" >/dev/null 2>&1; then
       log "removing leftover container: $c"
       docker rm -f "$c" >/dev/null 2>&1 || true
@@ -79,7 +89,12 @@ restore() {
   local rc=$?
   [ "$KEEP" = "1" ] && { log "(--keep) leaving the split up"; return $rc; }
   log "restoring previous stack"
-  docker compose -p "$PROJ_THIS" -f compose.yml --env-file "$ENV_FILE" down >/dev/null 2>&1 || true
+  if [ "${STORE:-keep}" = "down" ]; then
+    docker compose -p "$PROJ_THIS" -f compose.yml --env-file "$ENV_FILE" down >/dev/null 2>&1 || true
+  else
+    docker compose -p "$PROJ_THIS" -f compose.yml --env-file "$ENV_FILE" stop q27split >/dev/null 2>&1 || true
+    docker rm -f q27split >/dev/null 2>&1 || true
+  fi
   prev_down "$PREV_PROJ" "$PREV_CFG"
   if [ -n "$PREV_PROJ" ] && [ -n "$PREV_CFG" ]; then
     local f
@@ -99,6 +114,11 @@ restore() {
       sleep 10
     done
     log "POST-RESTORE health: $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8500/health || echo 000)"
+    # :8500 answering does NOT mean prod is restored: on 2026-11-25 prod ran for
+    # hours while llama-dev reported the model "unloaded". Assert the controller.
+    ld=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8443/v1/models || echo 000)
+    log "POST-RESTORE llama-dev :8443/v1/models: $ld"
+    [ "$ld" = "200" ] || log "WARNING: :8443 silent - prod is up but NOT under llama-dev"
   else
     log "nothing to restore"
   fi
