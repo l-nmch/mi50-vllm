@@ -276,3 +276,6 @@ disagg/env/*.env
 
 # per-box overrides, never published
 disagg/env/local.env
+
+# champ_ladder.sh writes its run output here
+disagg/single/results/
