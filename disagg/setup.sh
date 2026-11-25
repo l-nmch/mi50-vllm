@@ -100,6 +100,27 @@ sec "serving layer"
 for f in compose.yml split_supervisor.sh mooncake_connector_proxy.py boot_gate.sh warmup.sh mooncake_disagg.json; do
   if [ -f "$f" ]; then ok "$f"; else bad "$f missing from disagg/"; fi
 done
+# ---- kernel symbol gate ------------------------------------------------------
+# Do not report READY for an image whose kernel cannot satisfy its loader. The loader
+# getattr()s these three WITHOUT a guard, so a missing symbol kills the engine during
+# warmup instead of failing here. rows8 is optional (guarded) and is not checked.
+sec "Kernel symbols"
+KSO="/usr/local/lib/w4a8_lanecol.so"
+if docker run --rm --entrypoint sh "$IMG" -c "test -f $KSO" >/dev/null 2>&1; then
+  SYMS=$(docker run --rm --entrypoint sh "$IMG" -c "nm -D --defined-only $KSO 2>/dev/null" 2>/dev/null)
+  miss=""
+  for sym in w4a8_perm_rowsum w4a8_act_quant_rsg w4a8_gemv_1_fq; do
+    printf '%s' "$SYMS" | grep -q "$sym" || miss="$miss $sym"
+  done
+  if [ -n "$miss" ]; then
+    bad "kernel is missing symbol(s) the loader calls without a guard:$miss (engine would die in warmup)"
+  else
+    ok "kernel exports the symbols the loader calls (rows8 optional, guarded)"
+  fi
+else
+  bad "no $KSO in the image"
+fi
+
 # A DOCUMENTATION mention is fine ("this does not talk to llama-dev"); what must not exist
 # is a reference in executable lines. Strip comments and heredocs before matching.
 LEAK=$(cat compose.yml split_supervisor.sh boot_gate.sh warmup.sh env/*.env.example 2>/dev/null \
