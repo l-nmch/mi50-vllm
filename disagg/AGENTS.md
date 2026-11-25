@@ -528,3 +528,44 @@ The CAR lane is legacy and **disabled**; these exist only so old launchers still
 `CAR_CAP_MODE`, `CAR_D`, `CAR_DEBUG`, `CAR_EAGER`, `CAR_SHM` — leave unset.
 `VLLM_W4A8_GEMV_MAX_M` (default `8`) belongs to the W4A8 kernel, not CAR: GEMV for m≤8,
 rows kernel 9..64, per-group GEMM above. `=0` disables the GEMV and rows paths.
+
+
+## Stopping, and what tear-down is allowed to kill
+
+Two verbs, and the difference is the difference between a 20-second stop and a
+five-minute boot:
+
+```bash
+docker compose --env-file env/w4a8.env -f compose.yml stop q27split   # normal stop
+docker compose --env-file env/w4a8.env -f compose.yml down            # FULL teardown
+```
+
+`down` removes **every** service in the project, so it takes the Mooncake store
+(`mc-master`, `mc-client`) with it. Nothing about the store needs to be fresh:
+`q27split` declares only `depends_on: mc-master/mc-client` with
+`condition: service_started`, and both mc-* containers carry
+`restart: unless-stopped`. Recycling the store per cycle costs a full
+re-registration on the next boot and puts an unmodelled variable into every
+measurement — on 2026-11-25 a day of test cycles left all three containers sharing
+one start time (`mc-master` 10:14:50, `mc-client`/`q27split` 10:14:55), i.e. the
+store had been recreated for every single benchmark.
+
+Defaults, therefore:
+
+- **Normal stop / test cycle:** stop and remove the engines only.
+- **Full teardown** (recovering a saturated store, testing Mooncake itself):
+  explicit, never implicit — `STORE=down ./verify-disagg.sh`, or the `down` verb.
+
+`verify-disagg.sh` implements this split. A restore is complete only when **both**
+ports answer:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}' :8500/health     # the engine is serving
+curl -s -o /dev/null -w '%{http_code}' :8443/v1/models  # llama-dev owns it
+```
+
+**:8500 answering is not proof prod is restored.** Production served 200 on :8500
+for hours while llama-dev reported
+`{"id":"Qwen-27B","status":{"value":"unloaded"}}`, because the stack had been
+raised by raw compose instead of by the controller. If you restore by hand, check
+:8443 before you call it done — the harness now does, and warns when it is silent.
