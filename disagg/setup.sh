@@ -23,7 +23,18 @@ bad()  { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; FAIL=$((FAIL+1)); }
 sec()  { printf '\n== %s\n' "$*"; }
 
 sec "profile"
-if [ -f "$ENVF" ]; then ok "env file: $ENVF"; else bad "env file not found: $ENVF"; ENVF=/dev/null; fi
+if [ -f "$ENVF" ]; then
+  ok "env file: $ENVF"
+else
+  # A fresh clone ships templates, not a configured profile. Everything below
+  # depends on this file, so naming the one action beats five cascading FAILs.
+  bad "env file not found: $ENVF"
+  printf '\n  This tree ships templates, not a configured profile. One step fixes it:\n\n'
+  printf '      cp "%s.example" "%s"\n' "$ENVF" "$ENVF"
+  printf '      %s "%s"      # set MODELS_DIR, CACHE_DIR, LOGS_DIR for this machine\n\n' "${EDITOR:-vi}" "$ENVF"
+  printf '  Checks below this point need that file, so they were skipped.\n'
+  exit 1
+fi
 # shellcheck disable=SC1090
 set -a; . "$ENVF" 2>/dev/null; set +a
 ok "DISAGG_IMAGE=${DISAGG_IMAGE:-<unset>}"
