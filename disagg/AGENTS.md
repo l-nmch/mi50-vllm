@@ -271,6 +271,34 @@ Symptom table:
   setting them misleads the next reader.
 - **Never benchmark while a human is using the box.** The numbers are worthless and you degrade their session.
   Ask first.
+  - **The default `max_num_seqs` is a dead engine, not a default.** The gather arena is reserved as
+    `NUM_SEQS x nkv x Sk_pad x 784 B`. At vLLM's default of 256 sequences and TP4 that is **49 GiB**
+    against a 29.43 GiB budget, so the pool clamps to `pool 0 bytes`, then
+    `Available KV cache memory: 0.0 GiB`, then `EngineCore failed to start`. A plain
+    `vllm serve <model>` with no `--max-num-seqs` therefore cannot boot this fork. Every shipped
+    path sets it (`SEQS=8` in the split, `SEQS=16` in `single/`) — 8 sequences is 3.06 GiB. If you
+    hand-roll a launch, set it explicitly and treat that flag as required, not tuning.
+  - **`docker restart` does not clear `docker logs`.** After a restart, `docker logs q27split | grep
+    'boot gate PASSED'` still returns the *previous* boot's line, and if you match on it you will
+    report a gate result for a boot that no longer exists — including a KV number that is wrong by
+    ~260k tokens. Read `docker inspect --format '{{.State.StartedAt}}'` and only accept a gate line
+    whose timestamp is later. The file-log variant of this trap is listed above; this is the same
+    mistake through the container logs.
+  - **The ladder and the single-engine script take host paths as env, and add nothing.** `champ_ladder.sh`
+    and `serve-tp4.sh` mount `${MODELS_DIR}:/models`. Passing an extra `-v /path/models:/models:ro` in
+    `MOUNTS` duplicates the mount point and `docker run` fails before the container exists — the harness
+    just prints `DIED` one second after `waiting READY`. `CACHE_ROOT` is a **host** path
+    (`/models/.vllm-cache` is a container path and will not exist); set it to a real host directory.
+    Use `DFLASH_MOUNTS=""` when the image already carries the drafter, and tear down by the real
+    container name — the ladder's is `champ-ladder-ctr`, not `champ-ladder`. Miss it and it keeps all
+    four GPUs, and the split dies with `ROLE DIED DURING BOOT: prefill` when you bring it back.
+  - **Run the launch path once; do not read it.** `serve-tp4.sh` shipped with `--security_opt`
+    (Docker's flag is `--security-opt`), so `docker run` rejected the whole command and the documented
+    regular path could not start an engine. Nothing in review catches that: `set -euo pipefail` is
+    bypassed when the failing command is last in a pipeline. One gate run found it in seconds.
+  - **A fresh clone has no profile, by design.** `setup.sh --check` now stops at
+    `env file not found` and prints `cp env/w4a8.env.example env/w4a8.env`; do that and edit
+    `MODELS_DIR`, `CACHE_DIR`, `LOGS_DIR` before reading any other FAIL — they all cascade from it.
 
 ---
 
