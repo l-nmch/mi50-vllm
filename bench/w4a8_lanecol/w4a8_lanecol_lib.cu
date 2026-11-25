@@ -275,9 +275,27 @@ static int pick_W(int K, int N, int M) {
         if (K % (32 * W)) continue;
         const int nchunk = K / (32 * W);
         if (nchunk % 4) continue;                  // groups must not straddle waves
-        // Largest legal W wins at every M on the measured shapes (M=1/8/16),
-        // including 720-wave grids: more waves hide the B-stream latency and the
-        // LDS reduce is one barrier regardless.
+        best = W;
+        break;
+    }
+    return best;
+}
+
+// Rows path only. W fixes block size (64*W) and static LDS (W*8*64*4) at once, so it is an
+// occupancy lever, not a wave-count lever: W=10 needs 20 KiB and fits ONE workgroup per CU
+// (every wave in it stalls together at __syncthreads()), while W=4 needs 8 KiB and packs 4
+// independent workgroups per CU with 2.5-8.5x more K-chunks between barriers.
+// Measured 2026-11-23, all 6 production shapes, M=16/32/64: W=4 beats W=10/12 by 1.83-1.92x
+// (6.1-6.4 -> 11.7-11.8 TMAC/s, 23% -> 44% of the 26.65 TMAC/s pipe), uniformly, at every M.
+// The M<=8 gemv path keeps the original largest-first rule, which was measured best there.
+static int pick_W_rows(int K) {
+    static const int cand[6] = {4, 5, 8, 10, 12, 16};
+    int best = 4;
+    for (int i = 0; i < 6; ++i) {
+        const int W = cand[i];
+        if (64 * W > 1024) continue;
+        if (K % (32 * W)) continue;
+        if ((K / (32 * W)) % 4) continue;
         best = W;
         break;
     }
@@ -286,21 +304,32 @@ static int pick_W(int K, int N, int M) {
 
 template <int MM, int WW>
 static void run_gs_w(const int8_t* A, const uint4* B, const __half* As, const __half* Bs,
-                     const __half* Ws, const int* Rsg, __half* C, int N, int K, hipStream_t s) {
+                     const __half* Ws, const int* Rsg, __half* C, int Mact, int N, int K,
+                     hipStream_t s) {
+    // Mact is the REAL live row count. It used to be MM (the template), which made the
+    // kernel's `m < Mact` write guard vacuous and wrote MM rows into an m-row buffer.
     dot4_gemv_lc_w4a8f_gs_k<MM, WW><<<dim3((N + 63) / 64), dim3(64 * WW), 0, s>>>(
-        A, B, As, Bs, Ws, Rsg, C, MM, N, K);
+        A, B, As, Bs, Ws, Rsg, C, Mact, N, K);
 }
 
 template <int MM>
 static void run_gs(const int8_t* A, const uint4* B, const __half* As, const __half* Bs,
-                   const __half* Ws, const int* Rsg, __half* C, int N, int K, hipStream_t s) {
-    switch (pick_W(K, N, MM)) {
-        case 16: run_gs_w<MM, 16>(A, B, As, Bs, Ws, Rsg, C, N, K, s); break;
-        case 12: run_gs_w<MM, 12>(A, B, As, Bs, Ws, Rsg, C, N, K, s); break;
-        case 10: run_gs_w<MM, 10>(A, B, As, Bs, Ws, Rsg, C, N, K, s); break;
-        case 8:  run_gs_w<MM, 8 >(A, B, As, Bs, Ws, Rsg, C, N, K, s); break;
-        case 5:  run_gs_w<MM, 5 >(A, B, As, Bs, Ws, Rsg, C, N, K, s); break;
-        default: run_gs_w<MM, 4 >(A, B, As, Bs, Ws, Rsg, C, N, K, s); break;
+                   const __half* Ws, const int* Rsg, __half* C, int Mact, int N, int K,
+                   hipStream_t s) {
+    // Same override on the M<=8 path, so its wave count can be swept too: qwen/claude both
+    // argued the 663->405 GB/s collapse at M=4->M=8 is the same occupancy disease.
+    static int forced = -1;
+    if (forced == -1) {
+        const char* e = getenv("W4A8_GS_FORCE_W");
+        forced = (e && *e) ? atoi(e) : 0;
+    }
+    switch (forced ? forced : pick_W(K, N, MM)) {
+        case 16: run_gs_w<MM, 16>(A, B, As, Bs, Ws, Rsg, C, Mact, N, K, s); break;
+        case 12: run_gs_w<MM, 12>(A, B, As, Bs, Ws, Rsg, C, Mact, N, K, s); break;
+        case 10: run_gs_w<MM, 10>(A, B, As, Bs, Ws, Rsg, C, Mact, N, K, s); break;
+        case 8:  run_gs_w<MM, 8 >(A, B, As, Bs, Ws, Rsg, C, Mact, N, K, s); break;
+        case 5:  run_gs_w<MM, 5 >(A, B, As, Bs, Ws, Rsg, C, Mact, N, K, s); break;
+        default: run_gs_w<MM, 4 >(A, B, As, Bs, Ws, Rsg, C, Mact, N, K, s); break;
     }
 }
 
@@ -382,6 +411,119 @@ __global__ void w4a8_actquant_rsg_k(const __half* __restrict__ X,
     }
     __syncthreads();
     for (int g = tx; g < NG; g += 256) RSG[(long)m * NG + g] = gpart[g];
+}
+
+
+// ---------------------------------------------------------------- row-tiled GEMV (BM rows/CTA)
+// Same arithmetic as dot4_gemv_lc_w4a8f_gs_k, but the output ROWS are distributed across
+// blockIdx.y instead of being unrolled inside one CTA. Each CTA owns BM=8 rows, so a lane
+// keeps 8 accumulators (the proven M=8 register footprint) no matter how large M is.
+//
+// This is the measured multi-pass algorithm expressed as ONE launch: no per-row-block
+// tensors, no repeated launches, and therefore CUDA-graph safe by construction.
+// grid = (ceil(N/64), ceil(M/BM)).
+template <int BM, int W>
+__global__ void __launch_bounds__(64 * W)
+dot4_gemv_lc_w4a8f_gs_rows_k(const int8_t* __restrict__ A, const uint4* __restrict__ B,
+                             const __half* __restrict__ As, const __half* __restrict__ Bs,
+                             const __half* __restrict__ Ws, const int* __restrict__ rsg,
+                             __half* __restrict__ C, int Mact, int N, int K, int swapxy)
+{
+    // swapxy=1 puts the ROW tile on blockIdx.x. Dispatch is x-fastest, so with rows on x the
+    // sibling row tiles of a column tile are adjacent in the launch order and can share B in
+    // L2; with rows on y (default) they are N/64 blocks apart and only the resident ones share.
+    const int rowb = swapxy ? blockIdx.x : blockIdx.y;
+    const int colb = swapxy ? blockIdx.y : blockIdx.x;
+    const int row0 = rowb * BM;
+    if (row0 >= Mact) return;
+    const int active = (Mact - row0 < BM) ? (Mact - row0) : BM;
+
+    const int lane   = threadIdx.x & 63;
+    const int wave   = __builtin_amdgcn_readfirstlane(threadIdx.x >> 6);
+    const int n      = colb * 64 + lane;
+    const int nchunk = K / (32 * W);
+    const int kc0    = wave * nchunk;
+    const int Kq     = K >> 2;
+    const int NG     = K >> 7;
+    const int nl     = (n < N) ? n : 0;
+    const uint4* bp  = B + (long)kc0 * N + nl;
+    const long bstride = N;
+
+    const int8_t* __restrict__ Ar = A + (long)row0 * K;
+    const int*    __restrict__ rs = rsg + (long)row0 * NG;
+    const __half* __restrict__ as = As + row0;
+    __half*       __restrict__ Cr = C + (long)row0 * N;
+
+    int   acc[BM];
+    float accf[BM];
+#pragma unroll
+    for (int m = 0; m < BM; ++m) { acc[m] = 0; accf[m] = 0.f; }
+
+    for (int c = 0; c + 4 <= nchunk; c += 4) {
+        uint4 b[4];
+#pragma unroll
+        for (int u = 0; u < 4; ++u) { b[u] = *bp; bp += bstride; }
+#pragma unroll
+        for (int u = 0; u < 4; ++u)
+            chunk_step_w4a8f<BM>(acc, b[u], reinterpret_cast<const int*>(Ar), Kq, 8 * (kc0 + c + u));
+        const int g  = (kc0 + c) >> 2;
+        const float wsv = __half2float(Ws[(long)g * N + nl]);
+#pragma unroll
+        for (int m = 0; m < BM; ++m) {
+            accf[m] += (acc[m] - 8 * rs[m * NG + g]) * wsv;
+            acc[m] = 0;
+        }
+    }
+
+    __shared__ float sred[W][BM][64];
+#pragma unroll
+    for (int m = 0; m < BM; ++m) sred[wave][m][lane] = accf[m];
+    __syncthreads();
+    for (int o = threadIdx.x; o < BM * 64; o += 64 * W) {
+        const int m = o >> 6, l = o & 63, nn = colb * 64 + l;
+        float sf = 0.f;
+#pragma unroll
+        for (int w = 0; w < W; ++w) sf += sred[w][m][l];
+        if (nn < N && m < active)
+            Cr[(long)m * N + nn] = __float2half(sf * __half2float(as[m]) * __half2float(Bs[nn]));
+    }
+}
+
+template <int W>
+static void run_rows_w(const int8_t* A, const uint4* B, const __half* As, const __half* Bs,
+                       const __half* Ws, const int* Rsg, __half* C, int M, int N, int K,
+                       hipStream_t s) {
+    static int swapxy = -1;
+    if (swapxy == -1) {
+        const char* e = getenv("W4A8_ROWS_SWIZZLE");
+        swapxy = (e && *e && *e != '0') ? 1 : 0;
+    }
+    const int nb = (N + 63) / 64, rb = (M + 7) / 8;
+    dim3 g = swapxy ? dim3(rb, nb) : dim3(nb, rb);
+    dot4_gemv_lc_w4a8f_gs_rows_k<8, W><<<g, dim3(64 * W), 0, s>>>(
+        A, B, As, Bs, Ws, Rsg, C, M, N, K, swapxy);
+}
+
+static void run_rows(const int8_t* A, const uint4* B, const __half* As, const __half* Bs,
+                     const __half* Ws, const int* Rsg, __half* C, int M, int N, int K,
+                     hipStream_t s) {
+    // W4A8_ROWS_FORCE_W=<W> overrides pick_W so the wave count can be swept per shape.
+    // W sets block size (64*W), K-chunks per barrier (nchunk = K/(32W)) and LDS (W*8*64*4)
+    // simultaneously, so it is the single lever that changes occupancy.
+    static int forced = -1;
+    if (forced == -1) {
+        const char* e = getenv("W4A8_ROWS_FORCE_W");
+        forced = (e && *e) ? atoi(e) : 0;
+    }
+    const int wsel = forced ? forced : pick_W_rows(K);
+    switch (wsel) {
+        case 16: run_rows_w<16>(A, B, As, Bs, Ws, Rsg, C, M, N, K, s); break;
+        case 12: run_rows_w<12>(A, B, As, Bs, Ws, Rsg, C, M, N, K, s); break;
+        case 10: run_rows_w<10>(A, B, As, Bs, Ws, Rsg, C, M, N, K, s); break;
+        case 8:  run_rows_w<8>(A, B, As, Bs, Ws, Rsg, C, M, N, K, s); break;
+        case 5:  run_rows_w<5>(A, B, As, Bs, Ws, Rsg, C, M, N, K, s); break;
+        default: run_rows_w<4>(A, B, As, Bs, Ws, Rsg, C, M, N, K, s); break;
+    }
 }
 
 extern "C" void w4a8_act_quant_rsg(const void* X, void* AQ, void* AS, void* RSG,
@@ -639,7 +781,7 @@ void w4a8_perm_rowsum(const void* AQ, void* AQp, void* Rsg, int M, int K, hipStr
 #define W4A8_GEMV(MM)                                                        \
 void w4a8_gemv_##MM(const void* A, const void* B, const void* As,             \
                     const void* Bs, const void* Ws, const void* Rsg,          \
-                    void* C, int N, int K, hipStream_t s) {                   \
+                    void* C, int Mact, int N, int K, hipStream_t s) {          \
     static long n_calls = 0;                                                  \
     if (getenv("VLLM_W4A8_TRACE")) {                                          \
         n_calls++;                                                            \
@@ -648,7 +790,7 @@ void w4a8_gemv_##MM(const void* A, const void* B, const void* As,             \
     }                                                                         \
     run_gs<MM>((const int8_t*)A, (const uint4*)B, (const __half*)As,          \
                (const __half*)Bs, (const __half*)Ws, (const int*)Rsg,         \
-               (__half*)C, N, K, s);                                          \
+               (__half*)C, Mact, N, K, s);                                     \
 }
 
 
@@ -668,5 +810,15 @@ W4A8_GEMV(2)
 W4A8_GEMV(4)
 W4A8_GEMV(8)
 W4A8_GEMV(16)
+
+// BM=8 row-tiled entry: ONE launch for any M. Replaces the multi-pass loop (no extra
+// tensors, no per-call allocations -> safe inside the CUDA-graph-captured op).
+void w4a8_gemv_rows8(const void* A, const void* B, const void* As, const void* Bs,
+                     const void* Ws, const void* Rsg, void* C,
+                     int M, int N, int K, hipStream_t s) {
+    run_rows((const int8_t*)A, (const uint4*)B, (const __half*)As, (const __half*)Bs,
+             (const __half*)Ws, (const int*)Rsg, (__half*)C, M, N, K, s);
+}
+
 
 } // extern "C"
