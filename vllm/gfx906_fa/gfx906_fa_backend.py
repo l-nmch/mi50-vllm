@@ -979,6 +979,23 @@ class Gfx906FAImpl(AttentionImpl):
             return 0
         bpr = (hd // 32) * 34
         _sk = cls.gather_sk_pad(max_model_len, spec_tokens)
+        # Idempotent: an existing generation that already fits is returned as-is and
+        # never replaced.  Two calls would otherwise hold 2x the arena transiently
+        # (~6.1 GiB) and move the class attrs away from graph-baked VAs.
+        _k0, _v0 = cls._k_gather_buf, cls._v_gather_buf
+        if (
+            _k0 is not None
+            and _v0 is not None
+            and _k0.device == device
+            and _v0.device == device
+            and _k0.shape[1] == nkv
+            and _k0.shape[3] == bpr
+            and _k0.shape[0] >= num_seqs
+            and _k0.shape[2] >= _sk
+            and _v0.shape[0] >= num_seqs
+            and _v0.shape[2] >= _sk
+        ):
+            return int(_k0.numel() + _v0.numel() * 2)
         cls._k_gather_buf = torch.empty(
             (num_seqs, nkv, _sk, bpr), dtype=torch.uint8, device=device
         )
@@ -1001,19 +1018,53 @@ class Gfx906FAImpl(AttentionImpl):
         "later needs never exceed it" - see _ensure_gather_buffers). The KV
         auto-sizing reserves this explicitly so the transients stop
         competing with the KV pool for the post-pool headroom."""
-        nkv, hd, nheads = _FA_GATHER_GEOM
+        nkv, hd, _nheads = _FA_GATHER_GEOM
         if nkv <= 0 or hd <= 0 or num_seqs <= 0 or max_model_len <= 0:
             return 0
         sk = cls.gather_sk_pad(max_model_len, spec_tokens)
         bpr = (hd // 32) * 34
+        # K+V only.  The kv_split transient is NOT a function of this geometry: its
+        # size depends on the per-step (B, Sq_pad) the scheduler emits, and the
+        # covering bound is kv_split_reserve_bytes() below.  (The old code passed
+        # `sk` — the padded KEY length — as `max_seqlen_q`, which forced y=1 and
+        # reserved 0 while the kernel allocated up to 504 MiB per firing step.)
+        return num_seqs * nkv * sk * bpr + num_seqs * nkv * sk * hd * 2
+
+    @classmethod
+    def kv_split_reserve_bytes(cls) -> int:
+        """Gate-bound reserve (bytes, per GPU) for the kv_split partial scratch.
+
+        csrc/gfx906_fa/gfx906_fa.cpp::fa_apply_kv_split_budget is all-or-nothing::
+
+            bytes = B * Sq_pad * Hq * y * D * 4 ;  bytes > budget -> y = 1
+
+        so the partial buffer is bounded by ``budget``.  The same branch also
+        allocates the meta tensor ``{B, Sq_pad, Hq, y, 2}`` fp32, which the gate
+        does NOT count and which is exactly ``o_part * 2 / D``.  Therefore::
+
+            total <= budget * (1 + 2/D)
+
+        which is shape-independent — no ncols1 ladder, no split-rule analysis.
+
+        ``budget <= 0`` disables the gate entirely in C++ (fa_apply_kv_split_budget
+        returns kv_split unchanged), so the allocation becomes unbounded (~11.4 GiB
+        for one 3865+7x1 step at B=8).  That is a fatal misconfiguration, never
+        "no transient" — refuse to size.
+        """
+        _nkv, hd, _nheads = _FA_GATHER_GEOM
+        if hd <= 0:
+            return 0
         budget = int(
             _os.environ.get("GFX906_FA_KVSPLIT_MAX_BYTES", str(512 * 1024 * 1024))
         )
-        return (
-            num_seqs * nkv * sk * bpr
-            + num_seqs * nkv * sk * hd * 2
-            + cls._kv_split_transient_cap(num_seqs, sk, nheads, hd, budget)
-        )
+        if budget <= 0:
+            raise ValueError(
+                "GFX906_FA_KVSPLIT_MAX_BYTES=%d disables the C++ kv_split budget gate "
+                "(fa_apply_kv_split_budget returns y unchanged), leaving the partial "
+                "buffer unbounded (~11.4 GiB in one torch::empty). Refusing to size."
+                % budget
+            )
+        return (budget * (hd + 2)) // hd
 
     @staticmethod
     def _kv_split_transient_cap(

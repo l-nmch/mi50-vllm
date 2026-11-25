@@ -73,8 +73,8 @@ COPY vllm/v1/worker/gpu_worker.py        ${_PKG}/vllm/v1/worker/gpu_worker.py
 RUN set -eux; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
         || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
-    p="${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; test "$(wc -l < "$p")" -eq 1659 \
-        || { echo "BUILD FAILED: gfx906_fa_backend.py is $(wc -l < "$p") lines, expected 1659" >&2; exit 1; }; \
-    p="${_PKG}/vllm/v1/worker/gpu_worker.py";        test "$(wc -l < "$p")" -eq 2109 \
-        || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2109" >&2; exit 1; }; \
-    echo "fork python sources present and asserted (1026 / 1659 / 2109)"
+    p="${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; test "$(wc -l < "$p")" -eq 1710 \
+        || { echo "BUILD FAILED: gfx906_fa_backend.py is $(wc -l < "$p") lines, expected 1710" >&2; exit 1; }; \
+    p="${_PKG}/vllm/v1/worker/gpu_worker.py";        test "$(wc -l < "$p")" -eq 2138 \
+        || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2138" >&2; exit 1; }; \
+    echo "fork python sources present and asserted (1026 / 1710 / 2138)"

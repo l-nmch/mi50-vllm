@@ -746,7 +746,10 @@ class Worker(WorkerBase):
         if current_platform.is_rocm():
             import json as _json
 
-            from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl
+            from vllm.gfx906_fa.gfx906_fa_backend import (
+                Gfx906FAImpl,
+                _FA_GATHER_GEOM,
+            )
 
             def _gfx906_graph_reserve(self):
                 """Measured graph cost, self-correcting.
@@ -824,7 +827,14 @@ class Worker(WorkerBase):
                         _size / (1 << 30))
                 return _size, "VRAM segment on %s" % _dev
 
-            fa_ws = int(
+            if os.environ.get("GFX906_FA_DIRECT_PAGED_Q8", "0") != "0":
+                raise ValueError(
+                    "GFX906_FA_DIRECT_PAGED_Q8 is set, but gfx906 KV sizing models "
+                    "only the gather path: on the paged-direct path the split rule "
+                    "becomes fa_paged_kv_split_default (different transient) and the "
+                    "3.06 GiB gather arena is allocated but unused. Refusing to size."
+                )
+            fa_gather_ws = int(
                 Gfx906FAImpl.gather_reserve_bytes(
                     num_seqs=int(self.scheduler_config.max_num_seqs),
                     max_model_len=int(self.model_config.max_model_len),
@@ -833,6 +843,7 @@ class Worker(WorkerBase):
                         "num_speculative_tokens", 0) or 0),
                 )
             )
+            kvsplit_ws = int(Gfx906FAImpl.kv_split_reserve_bytes())
             graph_ws, graph_src = _gfx906_graph_reserve(self)
             store_ws, store_src = _kv_store_staging(self)
             # Pre-existing non-torch device memory (ROCm/HIP context, driver pools).
@@ -850,8 +861,6 @@ class Worker(WorkerBase):
                     "VLLM_GFX906_KV_FRAG_RESERVE_BYTES",
                     "VLLM_GFX906_KV_CAPTURE_RESERVE_BYTES",
                     "VLLM_GFX906_KV_QUANT_SCRATCH_BYTES",
-                    "GFX906_FA_KVSPLIT_MAX_BYTES",
-                    "GFX906_FA_GATHER_MAX_SEQS",
                 )
                 if os.environ.get(_n)
             ]
@@ -862,22 +871,31 @@ class Worker(WorkerBase):
                     ", ".join(_retired),
                 )
 
-            _pool = max(available - graph_ws - fa_ws - store_ws - baseline_ws, 0)
+            _pool = max(
+                available - graph_ws - fa_gather_ws - kvsplit_ws - store_ws - baseline_ws,
+                0,
+            )
             logger.info(
                 "gfx906 KV sizing: requested %.2f GiB = non-KV %.2f (measured) "
-                "+ graphs %.2f (%s) + FA workspace %.2f (geometry: %d seqs x %d ctx, "
-                "incl. kv-split) + store staging %.2f (%s) "
-                "+ baseline %.2f (non-torch at init) + pool %.2f GiB",
+                "+ graphs %.2f (%s) + FA gather %.2f (geometry: %d seqs x %d ctx) "
+                "+ kv-split reserve %.2f (gate bound: budget %d x (D+2)/D, D=%d) "
+                "+ store staging %.2f (%s) + baseline %.2f (non-torch at init) "
+                "+ pool %d bytes (%.2f GiB)",
                 self.requested_memory / (1 << 30),
                 non_kv_accounted / (1 << 30),
                 graph_ws / (1 << 30),
                 graph_src,
-                fa_ws / (1 << 30),
+                fa_gather_ws / (1 << 30),
                 int(self.scheduler_config.max_num_seqs),
                 int(self.model_config.max_model_len),
+                kvsplit_ws / (1 << 30),
+                int(os.environ.get("GFX906_FA_KVSPLIT_MAX_BYTES",
+                                   str(512 * 1024 * 1024))),
+                int(_FA_GATHER_GEOM[1]),
                 store_ws / (1 << 30),
                 store_src,
                 baseline_ws / (1 << 30),
+                _pool,
                 _pool / (1 << 30),
             )
             available = _pool
@@ -1088,30 +1106,41 @@ class Worker(WorkerBase):
         cuda_graph_memory_bytes = 0
         if not self.model_config.enforce_eager:
             with self._get_cudagraph_capture_context():
-                try:
-                    import torch as _torch
-                    from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl as _FAImpl
+                # Fail closed: the KV pool below is sized on the assumption that
+                # this arena exists.  A skipped allocation must stop the boot, not
+                # warn and continue into capture (which is how an unpriced 3.06 GiB
+                # assumption can reach production).
+                import torch as _torch
+                from vllm.gfx906_fa.gfx906_fa_backend import Gfx906FAImpl as _FAImpl
 
-                    _gseqs = int(
-                        os.environ.get("GFX906_FA_GATHER_MAX_SEQS")
-                        or self.scheduler_config.max_num_seqs
+                _gseqs = int(self.scheduler_config.max_num_seqs)
+                _gspec = int(getattr(
+                    getattr(self.vllm_config, "speculative_config", None),
+                    "num_speculative_tokens", 0) or 0)
+                _gbytes = _FAImpl.preallocate_gather(
+                    _gseqs,
+                    int(self.model_config.max_model_len),
+                    _torch.device("cuda", _torch.cuda.current_device()),
+                    spec_tokens=_gspec,
+                )
+                _gexp = int(_FAImpl.gather_reserve_bytes(
+                    num_seqs=_gseqs,
+                    max_model_len=int(self.model_config.max_model_len),
+                    spec_tokens=_gspec,
+                ))
+                if int(_gbytes) != _gexp:
+                    raise RuntimeError(
+                        "gfx906 gather arena %d bytes != sized %d bytes "
+                        "(sizing/allocation divergence)" % (int(_gbytes), _gexp)
                     )
-                    _gbytes = _FAImpl.preallocate_gather(
-                        _gseqs,
-                        int(self.model_config.max_model_len),
-                        _torch.device("cuda", _torch.cuda.current_device()),
-                        spec_tokens=int(getattr(
-                            getattr(self.vllm_config, "speculative_config", None),
-                            "num_speculative_tokens", 0) or 0),
-                    )
-                    logger.info(
-                        "gfx906 gather preallocated: %.2f GiB (%d seqs x %d ctx)",
-                        _gbytes / (1 << 30),
-                        _gseqs,
-                        int(self.model_config.max_model_len),
-                    )
-                except Exception as _ge:
-                    logger.warning("gfx906 gather preallocate skipped: %s", _ge)
+                logger.info(
+                    "gfx906 gather preallocated: %d bytes = %.2f GiB (%d seqs x %d ctx, "
+                    "== sized)",
+                    int(_gbytes),
+                    _gbytes / (1 << 30),
+                    _gseqs,
+                    int(self.model_config.max_model_len),
+                )
                 cuda_graph_memory_bytes = self.model_runner.capture_model()
                 # capture_model()'s return includes everything allocated inside the
                 # capture context (the FA gather prealloc lives there), so using it as
