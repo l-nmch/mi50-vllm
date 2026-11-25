@@ -61,6 +61,40 @@ travelled path; if a long transfer stalls with stderr, that difference is the fi
 
 ---
 
+## Getting the model
+
+There is no model download in this repo. You need a **GPTQ 4-bit checkpoint, group size 128** and you point the stack at it.
+
+**What the checkpoint must contain** (a missing file here fails late, in the engine, not here):
+
+| file | why it matters |
+|---|---|
+| `config.json` | must carry a `quantization_config` with `method: gptq`, `bits: 4`, `group_size: 128`, `desc_act: false`. The loader reads `bits`+`group_size` to pick the kernel path (`w4a8_col`); if these disagree with the weights you get wrong output, not an error. |
+| `quantize_config.json` | gptqmodel's own record. Its `dynamic` map is what keeps vision/merger/MTP/embed layers full-precision — do not hand-edit it. |
+| `model-0000N-of-0000M.safetensors` | all shards. Compare against the index. |
+| `model.safetensors.index.json` | must list every shard you have, and no shard you don't. |
+| `tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja` | required for serving and for tool-calling templates. |
+
+**Check it before you boot:**
+
+```bash
+python3 - <<'EOF'
+import json, os
+D="/models/<your-model>"
+idx=json.load(open(os.path.join(D,"model.safetensors.index.json")))
+need=sorted(set(idx["weight_map"].values()))
+have=sorted(f for f in os.listdir(D) if f.endswith(".safetensors"))
+print("missing:", [s for s in need if s not in have] or "none")
+print("extra:  ", [h for h in have if h not in need] or "none")
+EOF
+```
+
+**Wire it up:** put it under the host directory that `MODELS_DIR` points at, then set `MODEL=/models/<dirname>` in your env file. The container sees `/models`, not your host path — the two must agree or the engine reports the model as missing.
+
+If you are converting from a full-precision checkpoint yourself, use gptqmodel with `bits=4, group_size=128, desc_act=False` and keep `lm_head` unquantised. The reference build used gptqmodel 7.12.2; a different version may produce a `quantize_config.json` this loader does not understand.
+
+---
+
 ## 1. Preflight — before booting anything
 
 ```bash
@@ -263,6 +297,82 @@ Ask the human rather than guessing when:
   `KV_UTIL_*`) — that is a policy decision with a memory-safety consequence.
 - a benchmark lands well below the recorded champion — report the number and the config, do not start tuning.
 - anything requires editing `env/*.env` host paths, the image tag, or pushing to a remote.
+
+---
+
+## `mooncake_disagg.json` — every field
+
+Mounted read-only at `/mc/mooncake.json` and selected by `MOONCAKE_CONFIG_PATH`. This is the
+connector's config, not the store's; the store is configured by the `MOONCAKE_OFFLOAD_*` env vars.
+
+```json
+{
+  "mode": "standalone-store",
+  "metadata_server": "P2PHANDSHAKE",
+  "master_server_address": "127.0.0.1:50051",
+  "protocol": "tcp",
+  "device_name": "",
+  "global_segment_size": "0",
+  "local_buffer_size": "4294967296",
+  "enable_offload": true,
+  "tenant_id": "default"
+}
+```
+
+| field | value | meaning |
+|---|---|---|
+| `mode` | `standalone-store` | the KV store runs as its own process (the `mc-master` service), not embedded in an engine. |
+| `metadata_server` | `P2PHANDSHAKE` | peers exchange metadata directly — there is no separate metadata service to run. |
+| `master_server_address` | `127.0.0.1:50051` | where the store's master listens. Must match the port the `mc-master` service publishes. |
+| `protocol` | `tcp` | transport between connector and store. **This is why no RDMA device is needed on a single box**; for multi-node you would switch this and set `device_name`. |
+| `device_name` | `""` (empty) | no RDMA NIC selected ⇒ the store is **host-resident**, which is exactly what the sizing line reports as `store staging 0.00 (host-resident (device_name unset) 4.00 GiB not deducted)`. Set a real device only if you intend RDMA. |
+| `global_segment_size` | `"0"` | no shared global segment. Non-zero only for multi-tenant sharing. |
+| `local_buffer_size` | `4294967296` | 4 GiB per-client buffer. The engine-side counterpart is `ENGINE_OFFLOAD_BUFFER_BYTES`. |
+| `enable_offload` | `true` | enables the disk/offload tier — the "L3" storage. Set `false` to go diskless. |
+| `tenant_id` | `default` | store namespace. Single-tenant boxes leave it alone. |
+
+Values are strings, including the numeric ones. A number where a string belongs is rejected at load.
+
+## Healthy boot vs a dead one
+
+The gate runs **after** the engines load the model, so a boot is silent for minutes before it
+speaks. Expect nothing for **260-360 s**; do not conclude failure before ~10 minutes.
+
+**Healthy — this exact sequence, in this order:**
+
+```
+[gate] prefill /health 200 (:8100)
+[gate] decode /health 200 (:8101)
+[gate] KV tokens: <N>
+[gate] rung 2048: served · TTFT <ms> · TPOT <ms>
+[gate] rung 8192: served · TTFT <ms> · TPOT <ms>
+[gate] PASS — this boot may serve traffic
+[gate] proxy /health 200 (:8500)
+[gate] proxy ready:true
+[supervisor] end-to-end gate PASSED — traffic is real
+```
+
+Traffic is only real after the **last** line. `proxy ready:true` alone is not permission to send load.
+Read the gate from `docker logs q27split` (it is there) or `LOGS_DIR/supervisor-<ts>.log` — both carry it.
+
+**Dead — the signatures, and what each means:**
+
+| what you see | what it is |
+|---|---|
+| `AttributeError: /usr/local/lib/w4a8_lanecol.so: undefined symbol: <sym>` | the loader wants a kernel entry the `.so` does not export. The image is ABI-broken. This killed a release build once — the symbol was one the loader called without a guard. |
+| `Worker failed with error 'CUDA error: invalid argument'` → `RuntimeError: Engine core initialization failed` → `ROLE DIED DURING BOOT: prefill` | the worker died during warmup. Cause is not necessarily the kernel; check for a poisoned `/dev/shm` (see below) before blaming the image. |
+| `BOOT GATE REFUSED — not starting the proxy, tearing the split down` | the boot **worked** and the gate rejected the KV pool. Read the printed `KV tokens` against `GATE_KV_MIN`/`GATE_KV_MAX` — do not just raise the cap. |
+| `ROLE DIED DURING BOOT: prefill` repeated with new supervisor timestamps | the supervisor is retrying (`restart: on-failure`). Each retry writes a new `supervisor-<ts>.log`. Several in minutes means a crash loop, not a slow boot. |
+
+**Before re-running a failing boot**, check `/dev/shm`. The compose sets `ipc: host`, so the engine
+shares the host's shared memory and orphaned `psm_*` segments from dead containers accumulate:
+
+```bash
+ls /dev/shm/psm_* 2>/dev/null | wc -l     # hundreds is normal after many boots
+df -h /dev/shm
+```
+
+Segments no live process holds are garbage, but they are root-owned — clearing them needs root.
 
 ---
 
