@@ -55,3 +55,26 @@ RUN set -eux; \
 # checks. The .so sizes below are what the shipped pair measured; a large deviation
 # means the source or flags moved.
 LABEL org.opencontainers.image.description="v31-dflash + gfx906 W4A8 kernels built from source (w4a8_lanecol, dot4_serve, w4a8_pg) and a single-source loader"
+
+# --- fork Python sources ---------------------------------------------------------------
+# These three files are modified by the fork. Without an explicit COPY the image silently
+# inherits the BASE image's older copies (1007 / 1638 / 2096 lines instead of the repo's
+# 1026 / 1659 / 2109) and the release runs different code than the repository. Production
+# hid this by bind-mounting the three files over the image; the release shipped the stale
+# ones and died with
+#   torch.OutOfMemoryError: tried to allocate 262.00 MiB, GPU 0 has 0 bytes free
+#   at gfx906_fa_paged.py -> gather_paged_kv_q8
+# on a 159k-token prompt. Assert the line counts so a silent base-image fallback fails the
+# BUILD, not the boot. Update the numbers deliberately when these files change.
+ARG _PKG=/usr/local/lib/python3.12/dist-packages
+COPY vllm/gfx906_fa/gfx906_fa_backend.py ${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py
+COPY vllm/gfx906_fa/gfx906_fa_paged.py   ${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py
+COPY vllm/v1/worker/gpu_worker.py        ${_PKG}/vllm/v1/worker/gpu_worker.py
+RUN set -eux; \
+    p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
+        || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
+    p="${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; test "$(wc -l < "$p")" -eq 1659 \
+        || { echo "BUILD FAILED: gfx906_fa_backend.py is $(wc -l < "$p") lines, expected 1659" >&2; exit 1; }; \
+    p="${_PKG}/vllm/v1/worker/gpu_worker.py";        test "$(wc -l < "$p")" -eq 2109 \
+        || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2109" >&2; exit 1; }; \
+    echo "fork python sources present and asserted (1026 / 1659 / 2109)"
