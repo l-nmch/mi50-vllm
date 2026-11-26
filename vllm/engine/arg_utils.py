@@ -3125,14 +3125,14 @@ class EngineArgs:
                 )
 
         if self.max_num_seqs is None:
-            # gfx906 fork default. vLLM's stock default (256) reserves the FA
+            # gfx906 fork default. vLLM's stock default (128) reserves the FA
             # gather arena at B=num_seqs x Sk=max_model_len, which at 262144
             # context on a 32 GB MI50 is ~49 GiB - far more than the whole
             # budget. The KV pool then clamps to 0 bytes and the engine refuses
             # to start, so a plain `vllm serve` is a dead engine on this
             # hardware. Cap the *default* at what the card can afford.
             #
-            # 16 is a constant, the same way SchedulerConfig's own 256 is.
+            # 16 is a constant, the same way SchedulerConfig's own 128 is.
             # It also matches the largest batch cudagraphs end up captured
             # for at this context, so nothing above it buys throughput.
             #
