@@ -1278,13 +1278,22 @@ class Gfx906FAImpl(AttentionImpl):
                     # means either the sweep itself retired generations —
                     # capture-order coupling (plan §2.2b; capture-time OOM
                     # possible) — or repeated re-captures / Hkv-D flaps.
-                    logger.warning(
-                        "GFX906_FA: %d retired capture-baked gather "
-                        "generations (expected <= 1; capture-order "
-                        "coupling — see plan-gfx906-fa-fix.md §2.2b)",
-                        len(cls._gather_retired),
-                    )
+                    # Each extra generation pins its WHOLE block for the
+                    # life of the process, so this is unbounded VRAM growth
+                    # that no later sizing check can see. A warning in a log
+                    # nobody reads is how it goes unnoticed until an OOM --
+                    # refuse to continue instead.
                     cls._gather_retired_warned = True
+                    raise RuntimeError(
+                        "GFX906_FA: %d retired capture-baked gather "
+                        "generations (expected <= 1). Every extra generation "
+                        "pins its full block for the life of the process, "
+                        "which is unbounded VRAM growth invisible to the "
+                        "sizing pass. Cause is capture-order coupling "
+                        "(plan-gfx906-fa-fix.md 2.2b) or repeated "
+                        "re-captures / Hkv-D flaps. Refusing to continue."
+                        % len(cls._gather_retired)
+                    )
                 if not cls._gather_exact:
                     # The retired generation's block stays resident
                     # anyway, so keeping its capacity costs nothing: a
