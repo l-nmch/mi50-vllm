@@ -124,7 +124,7 @@ Both quant paths work on load. No flag is needed to use either. To turn a path O
 flags under each change.
 
 **KV auto-sizer** — derives every term (non-KV, cudagraph capture, FA workspace, store staging) and gives the rest to KV.
-Measured 1,142,726 tokens on the W4A8 split vs 882,428 on the old 4 GiB floor.
+Roughly 30% more KV than the old fixed 4 GiB floor on the same hardware. The absolute count depends on your model and util settings -- read it from the `KV tokens:` line at boot rather than comparing to a number in this file.
 _No env. The floor only applies on the first boot of a new config._
 
 **FA gather-pad** — pads the gather K/V length to 32 + spec tokens; stops retired generations holding ~2.3 GiB.
