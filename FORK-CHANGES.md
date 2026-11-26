@@ -128,7 +128,7 @@ Roughly 30% more KV than the old fixed 4 GiB floor on the same hardware. The abs
 _No env. The floor only applies on the first boot of a new config._
 
 **FA gather-pad** — pads the gather K/V length to 32 + spec tokens; stops retired generations holding ~2.3 GiB.
-_No env._
+_Env: `GFX906_FA_RETIRED_STRICT=1` makes a second retired generation fatal instead of a warning. Developer/diagnostic only — leave it unset in normal deployments._
 
 **FA gather reuse** — reuses the preallocated gather buffer instead of allocating 220-266 MiB per call; fixes `free:0` OOM on concurrent long prefills.
 _No env._

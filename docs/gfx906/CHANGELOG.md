@@ -8,6 +8,18 @@ the date an investigation began. Since 2026-09-27 open work is tracked as
 GitHub issues on `KIntegrated/vllm-gfx906-mobydick`; `ROADMAP.md` is the ordered
 index, and closing an item means recording it here and deleting its roadmap line.
 
+## 2026-11-26 (GFX906_FA_RETIRED_STRICT — leftover FA gather generations made fatal on demand)
+
+### GFX906_FA_RETIRED_STRICT — developer-only strictness for the FA gather allocator
+
+Every retired capture-baked gather generation keeps its whole memory block for the
+life of the process, so a second one is unbounded VRAM growth that no later sizing
+check can see. `GFX906_FA_RETIRED_STRICT=1` aborts the boot instead of logging a
+warning; unset (the default) it warns and continues.
+
+**For development and diagnostics only** — it swaps a running engine for a loud
+failure, so normal deployments should leave it off.
+
 ## 2026-10-09 (QSA-FN-13 done — the pinned-id hazard is reported on vllm#57497)
 
 ### QSA-FN-13 — report the pinned-id hazard upstream (#57497) · [#8](../../issues/8)
