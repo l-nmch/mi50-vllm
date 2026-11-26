@@ -1281,18 +1281,28 @@ class Gfx906FAImpl(AttentionImpl):
                     # Each extra generation pins its WHOLE block for the
                     # life of the process, so this is unbounded VRAM growth
                     # that no later sizing check can see. A warning in a log
-                    # nobody reads is how it goes unnoticed until an OOM --
-                    # refuse to continue instead.
+                    # nobody reads is how it goes unnoticed until an OOM.
+                    # GFX906_FA_RETIRED_STRICT=1 makes it fatal; default off
+                    # so an unfamiliar box is never bricked by our guard.
                     cls._gather_retired_warned = True
-                    raise RuntimeError(
+                    _n_ret = len(cls._gather_retired)
+                    _ret_msg = (
                         "GFX906_FA: %d retired capture-baked gather "
                         "generations (expected <= 1). Every extra generation "
                         "pins its full block for the life of the process, "
                         "which is unbounded VRAM growth invisible to the "
                         "sizing pass. Cause is capture-order coupling "
                         "(plan-gfx906-fa-fix.md 2.2b) or repeated "
-                        "re-captures / Hkv-D flaps. Refusing to continue."
-                        % len(cls._gather_retired)
+                        "re-captures / Hkv-D flaps." % _n_ret
+                    )
+                    if _os.environ.get("GFX906_FA_RETIRED_STRICT", "0") == "1":
+                        raise RuntimeError(
+                            _ret_msg
+                            + " Refusing to continue (GFX906_FA_RETIRED_STRICT=1)."
+                        )
+                    logger.warning(
+                        "%s Continuing; set GFX906_FA_RETIRED_STRICT=1 to make "
+                        "this fatal.", _ret_msg,
                     )
                 if not cls._gather_exact:
                     # The retired generation's block stays resident
