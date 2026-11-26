@@ -144,7 +144,7 @@ _`VLLM_GFX906_WEIGHT_RESIDENCY` (default `single`) — `dual` splits weights acr
 _`VLLM_GFX906_SINGLE_LAYOUT` (default `1`) — `=0` is the same as `residency=dual`; applies to both paths._
 _`VLLM_GFX906_QUANT_PATH` (default `auto`) — force `w4a8_col`, `w8a8_col` or `stock`._
 
-**KV encoding (int8 keys / 4-bit values — `k8v4`)** — packs the KV cell to 784 B and is what makes the large pools possible (1.14M tokens on the W4A8 split). Our profiles set it; the code default is off.
+**KV encoding (int8 keys / 4-bit values — `k8v4`)** — packs the KV cell from 1024 B (K and V both fp16) down to 416 B, which is what makes the large pools possible. Our profiles set it; the code default is off.
 _`GFX906_FA_KV_SLOT` — `k8v4` is the compose default (`compose.yml` line 138: `${GFX906_FA_KV_SLOT:-k8v4}`). **Unset = `k16v16`, no packing** (`kv_pack.py:74-84`)._
 _Other values: `k8v16` (int8 K, fp16 V), `k8v8` (int8 K/V). Legacy words `off`, `fp16`, `int8`, `q4` are accepted as aliases._
 _Invalid values raise `ValueError` at load, naming the valid set._
@@ -154,8 +154,6 @@ _No env._
 
 **Kernels built from source** — `images/v31-dflash/Dockerfile.kernels` compiles all three from `bench/`.
 _Build-time only._
-
-**Hygiene** — 6 committed backup files removed.
 
 ### Release blockers this train does not fix
 
