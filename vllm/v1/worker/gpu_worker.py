@@ -103,6 +103,11 @@ from .utils import request_memory
 
 logger = init_logger(__name__)
 
+# Bump when the SIZING logic changes meaning. It is part of the graph-reserve
+# cache key, so a bump invalidates every persisted measurement instead of
+# letting a number from the old logic be reused by the new one.
+_GFX906_SIZING_SCHEMA = "3"
+
 
 def _gfx906_graph_key(self) -> str:
     """Fingerprint of everything that changes the captured graph set.
@@ -120,6 +125,12 @@ def _gfx906_graph_key(self) -> str:
         "ns=%d" % int(getattr(spec, "num_speculative_tokens", 0) or 0),
         "mode=%s" % str(getattr(
             self.vllm_config.compilation_config.cudagraph_mode, "name", "?")),
+        # The stamp: what the measurement was taken ON. A mismatch is a cache
+        # miss, so a number recorded under different code / torch / KV slot can
+        # never be read back as if it still applied.
+        "v=%s" % _GFX906_SIZING_SCHEMA,
+        "torch=%s" % str(getattr(torch, "__version__", "?")),
+        "kv=%s" % str(os.environ.get("GFX906_FA_KV_SLOT", "k8v4")),
     ))
 
 
@@ -768,20 +779,12 @@ class Worker(WorkerBase):
                         _d = _json.load(_fh)
                     if _d.get("key") == key and int(_d.get("bytes", 0)) > 0:
                         return int(_d["bytes"]), "measured-actual"
-                    # Miss: prefer the largest sibling measurement for the same
-                    # model/tp/spec/mode family over the 4 GiB margin floor.
-                    _hist = dict(_d.get("history") or {})
-                    if _d.get("key") and int(_d.get("bytes", 0)) > 0:
-                        _hist.setdefault(_d["key"], int(_d["bytes"]))
-                    _fam = _gfx906_graph_family(key)
-                    _sib = {
-                        _k: int(_v)
-                        for _k, _v in _hist.items()
-                        if int(_v) > 0 and _gfx906_graph_family(_k) == _fam
-                    }
-                    if _sib:
-                        _bk = max(_sib, key=lambda _x: _sib[_x])
-                        return int(_sib[_bk]), "sibling-measured %s" % _bk
+                    # Miss: do NOT borrow a sibling shape's number. "Similar"
+                    # is not "same", and the borrowed figure is usually the
+                    # SMALLER one -- which is the under-reserve that surfaces
+                    # later as an OOM. Fall through to the conservative path:
+                    # this boot's capture measures the truth and persists it,
+                    # so the next boot of this exact key is exact.
                 except Exception:
                     pass
                 if int(getattr(self, "cudagraph_memory_estimate", 0) or 0) > 0:
@@ -1150,7 +1153,17 @@ class Worker(WorkerBase):
                     _st = _torch.cuda.memory_stats()
                     _priv = int(_st.get("reserved_bytes.all.private_pool", 0) or 0)
                     if _priv <= 0:
-                        _priv = int(_st.get("allocated_bytes.all.private_pool", 0) or 0)
+                        # `reserved` is the honest figure: what torch has
+                        # promised away, not merely what the work has touched.
+                        # Falling back to `allocated` silently shrank the reserve
+                        # to a smaller number, and that is the under-reserve
+                        # path. Keep capture_model()'s larger figure instead.
+                        logger.warning(
+                            "gfx906 graph reserve: reserved_bytes.all.private_pool "
+                            "unreadable; keeping capture_model()'s %.2f GiB rather "
+                            "than falling back to the smaller allocated figure",
+                            cuda_graph_memory_bytes / (1 << 30),
+                        )
                     if 0 < _priv < int(cuda_graph_memory_bytes):
                         logger.info(
                             "gfx906 graph reserve: capture_model() reported %.2f GiB, "
