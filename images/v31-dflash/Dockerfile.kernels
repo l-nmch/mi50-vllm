@@ -78,6 +78,6 @@ RUN set -eux; \
         || { echo "BUILD FAILED: gfx906_fa_backend.py is $(wc -l < "$p") lines, expected 1729" >&2; exit 1; }; \
     p="${_PKG}/vllm/v1/worker/gpu_worker.py";        test "$(wc -l < "$p")" -eq 2151 \
         || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2151" >&2; exit 1; }; \
-    p="${_PKG}/vllm/engine/arg_utils.py";           test "$(wc -l < "$p")" -eq 3264 \
-        || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3264" >&2; exit 1; }; \
-    echo "fork python sources present and asserted (1026 / 1729 / 2151 / 3264)"
+    p="${_PKG}/vllm/engine/arg_utils.py";           test "$(wc -l < "$p")" -eq 3272 \
+        || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3272" >&2; exit 1; }; \
+    echo "fork python sources present and asserted (1026 / 1729 / 2151 / 3272)"

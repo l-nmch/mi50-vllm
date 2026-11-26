@@ -3132,6 +3132,10 @@ class EngineArgs:
             # to start, so a plain `vllm serve` is a dead engine on this
             # hardware. Cap the *default* at what the card can afford.
             #
+            # 16 is a constant, the same way SchedulerConfig's own 256 is.
+            # It also matches the largest batch cudagraphs end up captured
+            # for at this context, so nothing above it buys throughput.
+            #
             # Explicit --max-num-seqs always wins (this branch does not run).
             # VLLM_GFX906_MAX_NUM_SEQS_DEFAULT tunes the default itself.
             _stock_default = default_max_num_seqs.get(
@@ -3154,7 +3158,11 @@ class EngineArgs:
                         "VLLM_GFX906_MAX_NUM_SEQS_DEFAULT must be >= 1, "
                         f"got {_fork_default}"
                     )
-            if _stock_default > _fork_default:
+            # Platform-conditional, as upstream does for its other adapted
+            # defaults (is_xpu()/is_cuda() branches in this same file). This
+            # build is ROCm-only, so the guard is what keeps the default from
+            # ever applying to a CUDA target.
+            if current_platform.is_rocm() and _stock_default > _fork_default:
                 self.max_num_seqs = _fork_default
                 logger.info_once(
                     "gfx906: defaulting max_num_seqs=%d (stock default %d would "
