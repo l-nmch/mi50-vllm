@@ -71,6 +71,7 @@ COPY vllm/gfx906_fa/gfx906_fa_backend.py ${_PKG}/vllm/gfx906_fa/gfx906_fa_backen
 COPY vllm/gfx906_fa/gfx906_fa_paged.py   ${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py
 COPY vllm/v1/worker/gpu_worker.py        ${_PKG}/vllm/v1/worker/gpu_worker.py
 COPY vllm/engine/arg_utils.py            ${_PKG}/vllm/engine/arg_utils.py
+COPY vllm/envs.py                      ${_PKG}/vllm/envs.py
 RUN set -eux; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
         || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
@@ -81,3 +82,5 @@ RUN set -eux; \
     p="${_PKG}/vllm/engine/arg_utils.py";           test "$(wc -l < "$p")" -eq 3272 \
         || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3272" >&2; exit 1; }; \
     echo "fork python sources present and asserted (1026 / 1729 / 2151 / 3272)"
+
+RUN grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' ${_PKG}/vllm/envs.py || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }
