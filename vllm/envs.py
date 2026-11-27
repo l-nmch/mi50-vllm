@@ -630,7 +630,7 @@ def _resolve_rust_cli_path() -> str | None:
 # late and produced a kernel/loader disagreement (gibberish output, 2026-10-22).
 os.environ.setdefault("VLLM_GFX906_DOT4", "col")
 os.environ.setdefault("VLLM_GFX906_SINGLE_LAYOUT", "1")
-os.environ.setdefault("VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "0")
+os.environ.setdefault("VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1")
 
 environment_variables: dict[str, Callable[[], Any]] = {
     # ================== Installation Time Env Vars ==================
