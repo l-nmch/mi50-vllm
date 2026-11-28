@@ -1329,7 +1329,6 @@ class Gfx906FAImpl(AttentionImpl):
         # gather buffers + the kv_split transient cap both draw from the
         # post-pool headroom; mem_get_info right here already reflects any
         # retired generation.
-        import os as _os
 
         demand = (
             new_b * num_kv_heads * new_sk * bytes_per_row
