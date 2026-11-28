@@ -46,7 +46,7 @@ docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 
 echo "== boot: $MODEL on TP4 (GPUs $GPU), util $UTIL, seqs $SEQS, len $MAXLEN"
 docker run -d --name "$CONTAINER" \
-  --device=/dev/kfd --device=/dev/dri --group-add video --ipc host \
+  --device=/dev/kfd --device=/dev/dri --group-add video --shm-size=32g \
   --network host --security-opt seccomp=unconfined \
   -e HIP_VISIBLE_DEVICES="$GPU" \
   -e VLLM_DFLASH_DRAFT_DTYPE=fp32 \
@@ -67,7 +67,7 @@ docker run -d --name "$CONTAINER" \
     "${SPEC_ARGS[@]}"
 
 echo "== waiting for /health (the first compile can take minutes)"
-for _ in $(seq 1 90); do
+for _ in $(seq 1 150); do
   if curl -sf -m 5 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
     echo "== READY on :$PORT"; docker logs "$CONTAINER" 2>&1 | grep -a "KV cache size\|gfx906 KV sizing" | tail -2; exit 0
   fi

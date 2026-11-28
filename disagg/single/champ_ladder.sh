@@ -172,7 +172,11 @@ try:
 except Exception:
     print(-1, 'INVALID')
 " 2>/dev/null || echo "-1 INVALID")"
+  printf %s "$RSP" > "/tmp/warmup_fail_$R.json"
+  say "   failed body saved to /tmp/warmup_fail_$R.json ($(printf %s "$RSP" | wc -c) bytes)"
   if [ "${N:-"-1"}" -lt 0 ]; then say "   WARMUP FAILED on $R/8 (invalid response) — aborting"; exit 1; fi
+  printf %s "$RSP" > "/tmp/warmup_fail_$R.json"
+  say "   failed body saved to /tmp/warmup_fail_$R.json (empty text, finish=$FIN)"
   if [ "${N:-0}" -eq 0 ]; then say "   WARMUP FAILED on $R/8 (empty text, finish=$FIN) — aborting"; exit 1; fi
   say "   warmup $R/8 ($N chars, finish=$FIN)"
 done
