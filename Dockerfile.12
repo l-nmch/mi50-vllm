@@ -1,4 +1,0 @@
-FROM v31-dflash:1.1
-COPY vllm/envs.py /usr/local/lib/python3.12/dist-packages/vllm/envs.py
-LABEL org.opencontainers.image.version="1.2"
-LABEL org.opencontainers.image.revision="d19e205edf"
