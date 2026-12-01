@@ -72,6 +72,15 @@ COPY vllm/gfx906_fa/gfx906_fa_paged.py   ${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.
 COPY vllm/v1/worker/gpu_worker.py        ${_PKG}/vllm/v1/worker/gpu_worker.py
 COPY vllm/engine/arg_utils.py            ${_PKG}/vllm/engine/arg_utils.py
 COPY vllm/envs.py                      ${_PKG}/vllm/envs.py
+# qwen4_exp QSA: same trap as the four above. The base image carries a 2026-11-22 overlay
+# snapshot of the older RDNA-derived QSA, which predates the gfx906 top-k guard. That guard
+# records a measured memory-safety limit: _C.top_k_per_row_decode is verified on gfx906 only
+# up to width 8192, and 12288 / 16384 raise `illegal memory access`. A model whose indexer
+# budget covers its whole context lands exactly there. The tree is upstream QSA plus the
+# gfx906 deltas (2f batch, dfeb3a4649) and must win over the base copies.
+COPY vllm/models/qwen4_exp/amd/ops/qsa.py ${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py
+COPY vllm/models/qwen4_exp/amd/qsa.py     ${_PKG}/vllm/models/qwen4_exp/amd/qsa.py
+COPY vllm/models/qwen4_exp/amd/indexer_qsa.py ${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py
 RUN set -eux; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
         || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
@@ -81,6 +90,14 @@ RUN set -eux; \
         || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2151" >&2; exit 1; }; \
     p="${_PKG}/vllm/engine/arg_utils.py";           test "$(wc -l < "$p")" -eq 3272 \
         || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3272" >&2; exit 1; }; \
-    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272)"
+    p="${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; test "$(wc -l < "$p")" -eq 1362 \
+        || { echo "BUILD FAILED: qwen4_exp amd/ops/qsa.py is $(wc -l < "$p") lines, expected 1362 (repo version)" >&2; exit 1; }; \
+    grep -q "_TOPK_KERNEL_MAX_WIDTH" "${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py" \
+        || { echo "BUILD FAILED: qsa.py has no gfx906 top-k guard - the base image's stale copy won" >&2; exit 1; }; \
+    p="${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; test "$(wc -l < "$p")" -eq 473 \
+        || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 473" >&2; exit 1; }; \
+    p="${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; test "$(wc -l < "$p")" -eq 363 \
+        || { echo "BUILD FAILED: indexer_qsa.py is $(wc -l < "$p") lines, expected 363" >&2; exit 1; }; \
+    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272 / qsa 1362+guard / 473 / 363)"
 
 RUN grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' ${_PKG}/vllm/envs.py || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }
