@@ -466,6 +466,16 @@ class Qwen4ExpMTP(nn.Module, SupportsPP, Qwen4ExpMixtureOfExperts):
     ) -> torch.Tensor | None:
         return self.logits_processor(self.lm_head, hidden_states)
 
+    # --- MI50: local-argmax draft sampling (vllm_mtp_top_tokens.py) ---
+    def get_top_tokens(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Greedy draft tokens without all-gathering full vocab logits.
+
+        Required by `use_local_argmax_reduction`. Each TP rank takes a shard-local argmax and only
+        (value, index) pairs cross the fabric, so communication is O(batch * 2 * tp_size) instead of
+        O(batch * vocab_size). Returns GLOBAL vocab indices, which is what the proposer expects.
+        """
+        return self.logits_processor.get_top_tokens(self.lm_head, hidden_states)
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         def remap_weight_names():
             for name, weight in weights:
