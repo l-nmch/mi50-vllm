@@ -45,6 +45,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.mooncake.store.coordinator imp
 from vllm.distributed.kv_transfer.kv_connector.v1.mooncake.store.data import (  # noqa: E501
     BlobBlockHashes,
     ChunkedTokenDatabase,
+    compute_layout_signature,
     KeyMetadata,
     LBHNCStoreLayout,
     LBNHCStoreLayout,
@@ -359,9 +360,18 @@ class KVTransferThread(threading.Thread):
             except Exception:
                 req_id = getattr(request_data, "req_id", "<unknown>")
                 logger.exception("Error in %s (req=%s)", self.name, req_id)
+                self._handle_request_error(request_data)
 
     def _handle_request(self, req_meta: Any):
         pass
+
+    def _handle_request_error(self, request_data: Any) -> None:
+        """Let a subclass retire a job whose handler raised.
+
+        A raised handler never reaches its own task_done/finish path; for the
+        receive thread that would leave the scheduler waiting on a load that
+        can never complete.
+        """
 
     def _record_operation(
         self,
@@ -1209,6 +1219,23 @@ class KVCacheStoreRecvingThread(KVTransferThread):
         else:
             self._add_load_error_block_ids(block_ids)
 
+    def _handle_request_error(self, request_data: Any) -> None:
+        """Fail the load cleanly when the handler raises (e.g. a bad block id).
+
+        The scheduler recomputes the request; it must never be left waiting on
+        a receive job that died before set_finished_request().
+        """
+        req_meta = request_data
+        req_id = getattr(req_meta, "req_id", None)
+        if req_id is None:
+            return
+        groups = getattr(req_meta, "block_ids", ()) or ()
+        self._report_load_error(
+            req_id, [block_id for group in groups for block_id in group]
+        )
+        self.set_finished_request(req_id)
+        self.request_queue.task_done()
+
     def get_and_clear_block_ids_with_load_errors(self) -> set[int]:
         with self._invalid_block_ids_lock:
             invalid_block_ids = self._invalid_block_ids.copy()
@@ -1218,6 +1245,29 @@ class KVCacheStoreRecvingThread(KVTransferThread):
     def _handle_request(self, req_meta: ReqMeta):
         token_len = req_meta.load_spec.token_len  # type: ignore[union-attr]
         req_id = req_meta.req_id
+
+        # Cold-path block-id guard: the Store copies into raw addresses derived
+        # from these ids, so an out-of-range id is a wild GPU access rather
+        # than a Python error. Refuse the load (the scheduler recomputes it)
+        # instead of letting the DMA run off the end of a cache allocation.
+        for g_idx, db in enumerate(self.token_databases):
+            if not self.group_participates[g_idx]:
+                continue
+            try:
+                db.store_layout.validate_block_ids(
+                    req_meta.block_ids[g_idx],
+                    where=f"Mooncake load req={req_id} group={g_idx}",
+                )
+            except ValueError as exc:
+                self._report_load_error(
+                    req_id,
+                    [block_id for group in req_meta.block_ids for block_id in group],
+                )
+                logger.error("Refusing Mooncake load: %s", exc)
+                self.set_finished_request(req_id)
+                self.request_queue.task_done()
+                return
+
         mask_num = (
             req_meta.load_spec.vllm_cached_tokens  # type: ignore[union-attr]
             // self.block_size
@@ -1642,7 +1692,10 @@ class MooncakeStoreWorker:
                     "cache_prefix", ""
                 )
             ),
-            store_namespace=store_namespace,
+            store_namespace=(
+                f"{store_namespace}@layout:"
+                f"{compute_layout_signature(kv_cache_config)}"
+            ),
         )
         self._group_tp_replication_factors: tuple[int, ...] = (
             self._compute_group_tp_replication_factors()

@@ -5,6 +5,7 @@
 # (vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/).
 """Data classes for MooncakeStoreConnector."""
 
+import hashlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import cast
@@ -25,6 +26,35 @@ from vllm.v1.core.kv_cache_utils import (
 )
 
 logger = init_logger(__name__)
+
+
+def compute_layout_signature(kv_cache_config) -> str:
+    """Return a stable signature of the local KV cache layout.
+
+    Folded into the Store namespace so a payload written under a different
+    layout (block size, head geometry, KV dtype, page size) can never be read
+    back into this one: its keys simply miss instead of the copy landing at
+    the wrong stride.
+    """
+    parts: list[str] = []
+    for group in kv_cache_config.kv_cache_groups:
+        spec = group.kv_cache_spec
+        parts.append(
+            "|".join(
+                str(part)
+                for part in (
+                    type(spec).__name__,
+                    getattr(spec, "block_size", ""),
+                    getattr(spec, "num_kv_heads", ""),
+                    getattr(spec, "head_size", ""),
+                    getattr(spec, "head_size_v", ""),
+                    getattr(spec, "dtype", ""),
+                    getattr(spec, "page_size_bytes", ""),
+                    getattr(spec, "unpadded_page_size_bytes", ""),
+                )
+            )
+        )
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
 class BlobBlockHashes(Sequence[BlockHash]):
@@ -188,6 +218,36 @@ class StoreLayout:
         self.metadata = metadata
         self.block_size = block_size
         self.hash_block_size = hash_block_size
+        # Set by register_kv_caches; id validation is skipped until then.
+        self.num_blocks: int | None = None
+
+    def validate_block_ids(self, block_ids, *, where: str) -> np.ndarray:
+        """Reject out-of-range block ids before they become DMA addresses.
+
+        The Store reads and writes raw addresses derived from these ids, so an
+        id past the KV cache allocation is a wild GPU access, not a Python
+        error. Cold path only (Store load/save), never per decode step.
+        """
+        raw = np.asarray(block_ids)
+        if raw.size == 0:
+            return raw.astype(np.int64, copy=False).reshape(-1)
+        if not np.issubdtype(raw.dtype, np.integer):
+            raise ValueError(
+                f"{where}: block ids must be integers (got dtype {raw.dtype})"
+            )
+        ids = raw.astype(np.int64, copy=False).reshape(-1)
+        if self.num_blocks is None:
+            raise ValueError(
+                f"{where}: block-id range check requires register_kv_caches first"
+            )
+        lo = int(ids.min())
+        hi = int(ids.max())
+        if lo < 0 or hi >= self.num_blocks:
+            raise ValueError(
+                f"{where}: block id out of range (min={lo}, max={hi}, "
+                f"num_blocks={self.num_blocks}, n={ids.size})"
+            )
+        return ids
 
     @property
     def local_shard_ids(self) -> tuple[StoreShardId, ...]:
@@ -302,6 +362,7 @@ class RankLocalStoreLayout(StoreLayout):
                 block_lens.append(cache.stride(0) * cache.element_size())
         self.kv_caches_base_addr = base_addrs
         self.block_len = block_lens
+        self.num_blocks = num_blocks
 
     def prepare_values(
         self,
@@ -324,10 +385,20 @@ class RankLocalStoreLayout(StoreLayout):
         starts = np.fromiter((c[0] for c in chunks), dtype=np.int64, count=n)
         spans = np.fromiter((c[1] for c in chunks), dtype=np.int64, count=n) - starts
         assert np.all(spans % self.hash_block_size == 0)
+        chunk_indices = (starts // self.block_size).tolist()
+        for index in chunk_indices:
+            if index < 0 or index >= len(block_ids):
+                raise ValueError(
+                    "RankLocalStoreLayout.prepare_values: chunk index "
+                    f"{index} is outside the request's {len(block_ids)} blocks"
+                )
         bids = np.fromiter(
-            (block_ids[i] for i in (starts // self.block_size).tolist()),
+            (block_ids[i] for i in chunk_indices),
             dtype=np.int64,
             count=n,
+        )
+        bids = self.validate_block_ids(
+            bids, where="RankLocalStoreLayout.prepare_values"
         )
         addrs = base[None, :] + bids[:, None] * blen[None, :]
         block_counts = (spans + self.block_size - 1) // self.block_size
@@ -335,6 +406,9 @@ class RankLocalStoreLayout(StoreLayout):
         return addrs.tolist(), sizes.tolist(), bids.tolist()
 
     def prepare_value_for_block(self, block_id: int) -> tuple[list[int], list[int]]:
+        self.validate_block_ids(
+            [block_id], where="RankLocalStoreLayout.prepare_value_for_block"
+        )
         length = len(self.block_len)
         return (
             [
@@ -471,6 +545,7 @@ class TPShardedStoreLayout(StoreLayout):
                     block_strides.append(block_stride)
                     sizes.append(size)
 
+        self.num_blocks = num_blocks
         self._set_segment_templates(templates)
 
     def prepare_values(
@@ -500,11 +575,21 @@ class TPShardedStoreLayout(StoreLayout):
         )
         if np.any(local_shards < 0) or np.any(local_shards >= self.shards_per_rank):
             raise ValueError("Store shard is not owned by this TP rank")
-        chunk_block_ids = np.fromiter(
-            (block_ids[index] for index in (starts // self.block_size).tolist()),
-            dtype=np.uint64,
-            count=count,
-        )
+        chunk_indices = (starts // self.block_size).tolist()
+        for index in chunk_indices:
+            if index < 0 or index >= len(block_ids):
+                raise ValueError(
+                    "TPShardedStoreLayout.prepare_values: chunk index "
+                    f"{index} is outside the request's {len(block_ids)} blocks"
+                )
+        chunk_block_ids = self.validate_block_ids(
+            np.fromiter(
+                (block_ids[index] for index in chunk_indices),
+                dtype=np.int64,
+                count=count,
+            ),
+            where="TPShardedStoreLayout.prepare_values",
+        ).astype(np.uint64)
         addr_bases = self._shard_addr_bases[local_shards]
         block_strides = self._shard_block_strides[local_shards]
         addrs = addr_bases + chunk_block_ids[:, None] * block_strides
