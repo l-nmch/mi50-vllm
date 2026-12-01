@@ -33,12 +33,19 @@ Values below are what our profiles set. Where the code default differs, it is st
 
 **PLE CPU offload** — ported from [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) (2026-10-30). The four reference methods are verbatim (dedented); the compat shims `ensure_envs()` / `ensure_ipc_path()` replace patching `envs.py` and `parallel_config`. Keeps quantised PLE tables in host RAM instead of VRAM.
 - `VLLM_PLE_CPU_OFFLOAD` — enables the offload path
+- `VLLM_PLE_QUANT_DIR` / `VLLM_PLE_DISK_OFFLOAD_DIR` — quantised-table and disk-offload locations
+- `VLLM_PLE_OFFLOAD_READY_TIMEOUT` — sidecar readiness wait (600 s)
+- `VLLM_PLE_IPC_PATH` — override the IPC path (the reference sets this via `ParallelConfig`; we honour the env var instead)
 
 **QSA / PLE and model onboarding** — qwen4_exp, minimax m3, kimi k3, gemma, qwen3.5/dflash speculators, mamba/GDN fixes.
 - `VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH` — escape hatch
 
-**Spec decode and sampling** — MTP k=3, sort-free small-k sampler.
-- `VLLM_GFX906_SORT_FREE_SMALL_K` — `0` opts out
+**Spec decode and sampling** — MTP k=3, DFlash2 drafter, lookup-assisted drafting (port of curvedinf/int8-vllm DFlash2 GOALOPT iter 10, greedy-only), sort-free small-k sampler.
+- `VLLM_MTP_DENSE` — `1` builds the MTP draft layer dense instead of inheriting the target's GPTQ config; needed when the MTP layer is stored bf16 in a W4A8 export
+- `VLLM_DF2_LOOKUP` — `1` enables lookup-assisted drafting · `VLLM_DF2_LOOKUP_MIN_N` (12) · `VLLM_DF2_LOOKUP_MAX_N` (32)
+- `VLLM_DFLASH_DRAFT_DTYPE` — drafter dtype (fp32 in our profiles)
+- `VLLM_GFX906_SORT_FREE_SMALL_K` — `0` opts out of the sampler path
+- diagnostic only: `VLLM_DF2_DEBUG_IDX`, `VLLM_DF2_CAND_DUMP`
 
 **Loader** — passes the live row count (`Mact`) so kernels never write past `out[]`. No env.
 
