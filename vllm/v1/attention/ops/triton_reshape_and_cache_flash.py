@@ -461,6 +461,81 @@ def triton_reshape_and_cache_flash(
 
 
 @triton.jit
+def reshape_and_cache_v_only_kernel(
+    value_ptr,  # [num_tokens, num_heads, head_size]
+    value_cache_ptr,  # [num_blocks, block_size, num_heads, head_size]
+    slot_mapping_ptr,
+    value_stride: tl.int64,
+    block_stride: tl.int64,
+    page_stride: tl.int64,
+    head_stride: tl.int64,
+    num_heads: tl.constexpr,
+    head_size: tl.constexpr,
+    block_size: tl.constexpr,
+    TILE_SIZE: tl.constexpr,
+):
+    token_idx = tl.program_id(axis=0)
+    slot_idx = tl.load(slot_mapping_ptr + token_idx).to(tl.int64)
+    if slot_idx < 0:
+        return
+    block_idx = slot_idx // block_size
+    block_offset = slot_idx % block_size
+
+    tile_pos = tl.program_id(axis=1) * TILE_SIZE + tl.arange(0, TILE_SIZE)
+    mask = tile_pos < (num_heads * head_size)
+    cur_head = tile_pos // head_size
+    cur_dim = tile_pos % head_size
+    src = token_idx * value_stride + tile_pos
+    dst = (
+        block_idx * block_stride
+        + block_offset * page_stride
+        + cur_head * head_stride
+        + cur_dim
+    )
+    tile = tl.load(value_ptr + src, mask=mask)
+    tl.store(value_cache_ptr + dst, tile, mask=mask)
+
+
+def triton_reshape_and_cache_v_only(
+    value: torch.Tensor,
+    value_cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+) -> None:
+    """Write only V into a paged fp16 V cache.
+
+    The packed-KV cell has no fp16 K half to write (K is a q8 row), so the
+    fused K||V writer cannot be used: it would run K past its 272-byte region
+    and into V.
+    """
+    num_heads = value.shape[1]
+    head_size = value.shape[2]
+    assert value_cache.ndim == 4, "value_cache must be [B, bs, H, D]"
+    assert value_cache.stride(3) == 1, "value_cache last dim must be contiguous"
+    n = num_heads * head_size
+    TILE_SIZE = min(2048, triton.next_power_of_2(n))
+    if current_platform.is_rocm() or current_platform.is_xpu():
+        num_stages, num_warps = 4, 8
+    else:
+        num_stages, num_warps = 10, 16
+    grid = lambda meta: (slot_mapping.shape[0], triton.cdiv(n, meta["TILE_SIZE"]))
+    reshape_and_cache_v_only_kernel[grid](
+        value_ptr=value,
+        value_cache_ptr=value_cache,
+        slot_mapping_ptr=slot_mapping,
+        value_stride=value.stride(0),
+        block_stride=value_cache.stride(0),
+        page_stride=value_cache.stride(1),
+        head_stride=value_cache.stride(2),
+        num_heads=num_heads,
+        head_size=head_size,
+        block_size=value_cache.shape[1],
+        TILE_SIZE=TILE_SIZE,
+        num_stages=num_stages,
+        num_warps=num_warps,
+    )
+
+
+@triton.jit
 def reshape_and_cache_kernel_flash_diffkv(
     key_ptr,  # [num_tokens, num_heads, head_size]
     value_ptr,  # [num_tokens, num_heads, head_size_v]
