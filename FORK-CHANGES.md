@@ -39,7 +39,7 @@ Int4 weights x int8 activations, col-mode GEMV, bit-exact. 1.56–1.70x vs the W
 Derives every KV term (non-KV, cudagraph capture, FA workspace, store staging) and gives the remainder to KV — roughly 30% more than the old fixed 4 GiB floor on the same hardware. Also: gather-pad (stops retired generations holding ~2.3 GiB), gather reuse (no 220–266 MiB alloc per call, fixes `free:0` OOM on concurrent long prefills) and a persisted cudagraph-reserve estimator. Released 2026-11-24.
 `GFX906_FA_PREALLOC_GATHER` · `GFX906_FA_RETIRED_STRICT=1` (second retired generation becomes fatal — developer only, leave unset) · read `KV tokens:` at boot for the real figure, the floor applies only on the first boot of a new config
 
-### Split prefill/decode (Mooncake)
+### Disaggregated prefill/decode (Mooncake)
 Prefill and decode on separate ranks, KV handed off over Mooncake with an L1 DRAM / L2 SSD store, including the multi-connector Prometheus patch. This is the shipped production topology.
 No env — topology lives in `compose.yml` + `disagg/env/*.env`
 
