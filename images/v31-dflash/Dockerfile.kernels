@@ -10,7 +10,7 @@
 #
 # /opt/rocm/bin/hipcc ships in the runtime image on this fork, so this is single-stage.
 
-ARG BASE=v31-dflash:1.44-w4a8pg-mactfix
+ARG BASE=hermesbradgharrison/vllm-gfx906:2.0.0
 FROM ${BASE}
 
 # --- kernel sources -----------------------------------------------------------

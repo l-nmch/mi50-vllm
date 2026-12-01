@@ -72,7 +72,7 @@ docker run -d --name mi50-tp4 \
   -e VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1 \
   -e VLLM_GFX906_DOT4=col \
   -e VLLM_GFX906_SINGLE_LAYOUT=1 \
-  mi50-vllm:rc2 vllm serve /models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR \
+  hermesbradgharrison/vllm-gfx906:2.0.0 vllm serve /models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR \
     --served-model-name qwen27b \
     --tensor-parallel-size 4 --dtype float16 --kv-cache-dtype float16 \
     --mamba-ssm-cache-dtype float32 \
