@@ -10,7 +10,7 @@
 #
 # /opt/rocm/bin/hipcc ships in the runtime image on this fork, so this is single-stage.
 
-ARG BASE=hermesbradgharrison/vllm-gfx906:2.0.0
+ARG BASE=hermesbradgharrison/mi50-vllm:2.0.0
 FROM ${BASE}
 
 # --- kernel sources -----------------------------------------------------------
