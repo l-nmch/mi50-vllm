@@ -13,8 +13,9 @@ You will not see improvements with any other format.
 
 ## What's in it
 
-- **INT8 / INT4 KV cache** — K at 16 or 8 bit, V at 16 / 8 / 4 bit. `k8v4` packs a KV cell from 1024 B down to
-  416 B (2.46x), which is what lets 262k context fit on these cards.
+- **INT8 / INT4 KV cache** — K at 16 or 8 bit, V at 16 / 8 / 4 bit, read through the vendored gfx906
+  FlashAttention backend. `k8v4` packs a KV cell from 1024 B down to 416 B (2.46x), which is what lets
+  262k context fit on these cards.
 - **Qwen 3.6 DFlash2** speculative decode.
 - **PLE sidecar** — quantised PLE tables held in system RAM or on storage instead of VRAM.
 - **Mooncake disaggregated serving** — prefill and decode split across ranks, KV handed over Mooncake with an

@@ -7,8 +7,8 @@ Values below are what our profiles set. Where the code default differs, it is st
 
 ## Shipped
 
-**GFX906 FA** — custom Q8 flash attention for gfx906.
-- `GFX906_FA_KV_SLOT` — packed KV slots
+**GFX906 FA** — FlashAttention backend vendored from [cassettesgoboom/gfx906-fa-vllm](https://github.com/cassettesgoboom/gfx906-fa-vllm) (Q8 kernel ported there from llama.cpp-gfx906), integrated as the `CUSTOM` backend and extended here with packed KV slots and q8/q4 V gather.
+- `GFX906_FA_KV_SLOT` — packed KV slots (layout defined in `vllm/gfx906_fa/kv_pack.py`)
 - `GFX906_FA_PAD`, `GFX906_FA_LEGACY`, `GFX906_FA_NO_NONCAUSAL` — rollbacks
 
 **W8A8 dot4** — int8 GEMM / GEMV for GPTQ-INT8 dense models.
@@ -68,4 +68,5 @@ docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.0.0 .
 
 ## Notes
 
-- `nick413@gmail.com` in `csrc/gfx906_fa/*` is an upstream copyright line.
+- `nick413@gmail.com` in `csrc/gfx906_fa/*` and `vllm/gfx906_fa/*` is an upstream copyright line from the vendored FlashAttention backend, kept deliberately (Apache-2.0 attribution).
+- The FA kernel itself is not written here: it comes from cassettesgoboom/gfx906-fa-vllm (Nick, Kevin Read), itself a port of the llama.cpp-gfx906 Q8 kernel. Local work is the vLLM integration, the packed KV-slot format, and the q8/q4 V gather.
