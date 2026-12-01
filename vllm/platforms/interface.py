@@ -1364,8 +1364,15 @@ class Platform:
         """Validate environment variables for the current platform."""
         from vllm import envs
 
+        # gfx906 fork: these prefixes are ours, documented in the fork flag reference
+        # (wiki: projects/mi50-vllm/references/gfx906-flag-reference). They are read by the
+        # kernel/policy layer, not by vllm/envs.py, so they are absent from environment_variables.
+        _fork_prefixes = ("VLLM_MI50_", "VLLM_GFX906_", "VLLM_W4A8_", "VLLM_PLE_",
+                          "VLLM_DFLASH", "VLLM_MTP_")
         for env in os.environ:
             if env.startswith("VLLM_") and env not in envs.environment_variables:
+                if env.startswith(_fork_prefixes):
+                    continue
                 if hard_fail:
                     raise ValueError(
                         f"Unknown vLLM environment variable detected: {env}"

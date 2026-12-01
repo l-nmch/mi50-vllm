@@ -33,6 +33,8 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
 )
+import os
+
 from vllm.model_executor.model_loader.utils import configure_quant_config
 from vllm.model_executor.models.interfaces import SupportsPP
 from vllm.model_executor.models.qwen3_5 import Qwen3_5Model
@@ -128,7 +130,14 @@ def _make_draft_vllm_config(
     if speculative_config is None or speculative_config.draft_model_config is None:
         raise ValueError("speculative_config.draft_model_config must be set")
 
-    draft_quant_config = get_draft_quant_config(vllm_config)
+    if os.getenv("VLLM_MTP_DENSE", "0") == "1":
+        # This W4A8 export stores the MTP layer DENSE (bf16 gate_up_proj), while
+        # the target model is GPTQ W4. Building the draft with the target's quant
+        # config makes the loader demand w13_weight/w2_weight and fail. Opt-in
+        # dense draft keeps the MTP layer unquantized (1 layer, ~1% of the model).
+        draft_quant_config = None
+    else:
+        draft_quant_config = get_draft_quant_config(vllm_config)
 
     # inject packed and ignored modules to the quantization config of draft model
     if draft_quant_config is not None:
@@ -456,6 +465,16 @@ class Qwen4ExpMTP(nn.Module, SupportsPP, Qwen4ExpMixtureOfExperts):
         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
     ) -> torch.Tensor | None:
         return self.logits_processor(self.lm_head, hidden_states)
+
+    # --- MI50: local-argmax draft sampling (vllm_mtp_top_tokens.py) ---
+    def get_top_tokens(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Greedy draft tokens without all-gathering full vocab logits.
+
+        Required by `use_local_argmax_reduction`. Each TP rank takes a shard-local argmax and only
+        (value, index) pairs cross the fabric, so communication is O(batch * 2 * tp_size) instead of
+        O(batch * vocab_size). Returns GLOBAL vocab indices, which is what the proposer expects.
+        """
+        return self.logits_processor.get_top_tokens(self.lm_head, hidden_states)
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         def remap_weight_names():
