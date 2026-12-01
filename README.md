@@ -88,6 +88,9 @@ Notes on that command:
 
 - `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1` is what makes the engine use its measured cudagraph reserve
   instead of the stock estimate. Leaving it at `0` costs roughly a quarter of your KV cache.
+- With the profiler on you can drop the manual cudagraph tuning. `--compilation-config` may be omitted
+  entirely: vLLM then generates the capture sizes from `--max-num-seqs`, so keep `--max-num-seqs` at or
+  above the largest batch you actually serve, or the bigger batches run without graphs.
 - Drop `--speculative-config` (and the DFlash2 model) if you are not running a drafter.
 - Drop `--enable-prefix-caching` for prefill benchmarking — a cache-enabled server will not measure prefill.
 - `KV tokens:` in the boot log is the number that matters; read it there rather than comparing to anyone else's.
