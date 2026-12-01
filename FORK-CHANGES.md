@@ -7,8 +7,9 @@ Values below are what our profiles set. Where the code default differs, it is st
 
 ## Shipped
 
-**GFX906 FA** — FlashAttention backend vendored from [cassettesgoboom/gfx906-fa-vllm](https://github.com/cassettesgoboom/gfx906-fa-vllm) (Q8 kernel ported there from llama.cpp-gfx906), integrated as the `CUSTOM` backend and extended here with packed KV slots and q8/q4 V gather.
-- `GFX906_FA_KV_SLOT` — packed KV slots (layout defined in `vllm/gfx906_fa/kv_pack.py`)
+**GFX906 FA** — FlashAttention backend vendored from [cassettesgoboom/gfx906-fa-vllm](https://github.com/cassettesgoboom/gfx906-fa-vllm) (Q8 kernel ported there from llama.cpp-gfx906), integrated as the `CUSTOM` backend and extended here with packed KV slots and q8/q4 V gather. Packed KV is read inside this backend, not beside it.
+- `GFX906_FA_KV_SLOT` — `k8v4` 416 B per head per token (int8 K, q4_0 V) · `k8v16` 784 B · `k8v8` 544 B · `k16v16` 1024 B (unset). Layout in `vllm/gfx906_fa/kv_pack.py`
+- `GFX906_FA_INT8_KV_V` — V-side int8 build switch (off)
 - `GFX906_FA_PAD`, `GFX906_FA_LEGACY`, `GFX906_FA_NO_NONCAUSAL` — rollbacks
 
 **W8A8 dot4** — int8 GEMM / GEMV for GPTQ-INT8 dense models.
@@ -16,13 +17,6 @@ Values below are what our profiles set. Where the code default differs, it is st
 - `VLLM_GFX906_DOT4_MIN_M` — mid-M cutoff between GEMV and GEMM
 - `VLLM_GFX906_SINGLE_LAYOUT`, `VLLM_GFX906_WEIGHT_RESIDENCY` — layout and weight residency
 - `VLLM_GFX906_QUANT_PATH` — `auto`, `w4a8_col`, `w8a8_col`, `stock`
-
-**Packed KV slots** — int8 K, fp16 / int8 / q4 V. `k8v4` is 416 B per head per token against 1024 B for fp16.
-- `GFX906_FA_KV_SLOT` — `k8v4`, `k8v16`, `k8v8`; unset = `k16v16`
-- `GFX906_FA_INT8_KV_V` — V-side int8 build switch (off)
-
-**TurboQuant KV** — int8 port of the rotation/compression scheme; in-tree `turboquant_*` backend and presets.
-- `turboquant_k8v4` preset (fails at init — see Work in progress)
 
 **MoE W4A16 / WNA16** — expert GEMMs, M=1 decode path, load-time int4 of the first MoE layer.
 - `VLLM_GFX906_QUANT_LAYER0_MOE` — `0` disables layer-0 quant
@@ -37,7 +31,10 @@ Values below are what our profiles set. Where the code default differs, it is st
 **Disaggregated prefill/decode (Mooncake)** — split ranks with KV handoff, L1 DRAM / L2 SSD store, multi-connector metrics patch.
 - no env — `compose.yml` and `disagg/env/*.env`
 
-**QSA / PLE and model onboarding** — qwen4_exp host PLE table, minimax m3, kimi k3, gemma, qwen3.5/dflash speculators, mamba/GDN fixes.
+**PLE CPU offload** — ported from [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) (2026-10-30). The four reference methods are verbatim (dedented); the compat shims `ensure_envs()` / `ensure_ipc_path()` replace patching `envs.py` and `parallel_config`. Keeps quantised PLE tables in host RAM instead of VRAM.
+- `VLLM_PLE_CPU_OFFLOAD` — enables the offload path
+
+**QSA / PLE and model onboarding** — qwen4_exp, minimax m3, kimi k3, gemma, qwen3.5/dflash speculators, mamba/GDN fixes.
 - `VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH` — escape hatch
 
 **Spec decode and sampling** — MTP k=3, sort-free small-k sampler.

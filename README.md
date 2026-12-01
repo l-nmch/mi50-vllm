@@ -17,7 +17,8 @@ You will not see improvements with any other format.
   FlashAttention backend. `k8v4` packs a KV cell from 1024 B down to 416 B (2.46x), which is what lets
   262k context fit on these cards.
 - **Qwen 3.6 DFlash2** speculative decode.
-- **PLE sidecar** — quantised PLE tables held in system RAM or on storage instead of VRAM.
+- **PLE CPU offload** — quantised PLE tables held in system RAM instead of VRAM (ported from
+  [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen)).
 - **Mooncake disaggregated serving** — prefill and decode split across ranks, KV handed over Mooncake with an
   L1 DRAM / L2 SSD cache. On a cache hit this cuts prompt processing heavily (measured ~14x on PCIe 3.0 versus a
   cold prefill of the same context).
