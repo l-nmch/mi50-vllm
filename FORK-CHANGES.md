@@ -46,7 +46,12 @@ Values below are what our profiles set. Where the code default differs, it is st
 **Loader** — passes the live row count (`Mact`) so kernels never write past `out[]`. No env.
 
 **Build** — hipcc, ROCm 7.14. All three kernels compile from source.
-- `docker build -f images/v31-dflash/Dockerfile.kernels --build-arg BASE=<base> -t <tag> .`
+
+```bash
+docker build -f images/v31-dflash/Dockerfile.kernels \
+  --build-arg BASE=v31-dflash:1.44-w4a8pg-mactfix \
+  -t mi50-vllm:2.0.0 .
+```
 
 ## Work in progress
 
