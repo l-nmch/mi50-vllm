@@ -20,14 +20,38 @@ logger = init_logger(__name__)
 _LOGITS_WORKSPACE_BYTES = 128 * 1024 * 1024
 _TOPK_WORKSPACE_BYTES = 1024 * 1024
 
-# Largest selection width `_C.top_k_per_row_decode` is safe for on gfx906.
+# Largest selection width `_C.top_k_per_row_decode` may be launched with.
 #
-# Measured 2026-09-28 (`/local/tmp/wht1/topk_case.py`, one process per width so a
-# sticky HIP error cannot masquerade as the next case's failure): widths 4, 512,
-# 2048, 4096, 8192 agree with the reference selection, while 12288 and 16384
-# raise `illegal memory access` -- a memory-safety failure, not a clean limit, so
-# the ceiling is "verified working", not "documented maximum". Widths above it
-# take `_reference_block_ranks`.
+# The kernel stages its selection in dynamic shared memory: every launch site sizes
+# that block as `topK * sizeof(int32_t)` (csrc/libtorch_stable/sampler.cu:879/887),
+# plus ~16.6 KB of static storage (the kNumBins = 2048 histogram union), so
+# LDS(k) = 4k + 16,656 against a 65,536 B limit. The launch is rejected above it:
+#
+#   k = 12,220 -> 65,536 B  fits exactly, selects correctly
+#   k = 12,221 -> 65,540 B  HSA_STATUS_ERROR_INVALID_ALLOCATION, GPU coredump,
+#                           process exits 139
+#
+# Measured 2026-12-02 on both `vllm-gfx906:1.37` and `mi50-vllm:2.1-qsa`, on the
+# radix instantiation (columns 25,828): 8192, 8193, 11,264, 12,192 and 12,220 all
+# select exactly as `_reference_block_ranks` does; 12,221 faults deterministically.
+# The 2026-09-28 measurement of the same widths surfaced as `illegal memory
+# access` rather than an HSA launch rejection -- the same condition caught at a
+# different point, not a different bug.
+#
+# THIS IS NOT OUR CEILING, IT IS UPSTREAM'S OP CONTRACT. Upstream main asserts
+# `topK > 0 && topK <= 8192` and documents "device shared-memory limits can
+# further restrict the width for a given launch". 8192 is therefore the guarantee
+# the op we call makes, deliberately below what this silicon tolerates; raising it
+# means exceeding that contract in our own kernel build and owning the difference.
+#
+# The ceiling is also path-dependent, which is why one constant is not a proof:
+# the launcher picks the instantiation from `numColumns` (insertion below 12,288,
+# radix below 200,000), both of which use the 4k block measured above, while the
+# split path above 200,000 uses 2 * topK * sizeof(int32_t) and would cap near
+# 6,110. That path is unreachable here (max columns 262,144 / 4 = 65,536).
+#
+# Selections wider than this take `_reference_block_ranks`, which is correct but
+# untuned.
 _TOPK_KERNEL_MAX_WIDTH = 8192
 
 

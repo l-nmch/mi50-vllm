@@ -25,7 +25,7 @@
 #   vllm/models/qwen4_exp/amd/qsa.py       -> qsa.py
 #   vllm/models/qwen4_exp/amd/ops/qsa.py   -> qsa.py
 # A flat multi-source `COPY a b /stage/` would silently overwrite one with the other, and
-# the assert on the survivor's line count (1362 vs 473) is the only thing that would catch
+# the assert on the survivor's line count (1386 vs 473) is the only thing that would catch
 # it. Every file below is staged under a distinct name instead.
 #
 # Two stages alone do not clear the wall -- both stages start FROM the same 121-layer base,
@@ -136,15 +136,15 @@ RUN set -eux; \
         || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2151" >&2; exit 1; }; \
     p="${_PKG}/vllm/engine/arg_utils.py";           test "$(wc -l < "$p")" -eq 3272 \
         || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3272" >&2; exit 1; }; \
-    p="${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; test "$(wc -l < "$p")" -eq 1362 \
-        || { echo "BUILD FAILED: qwen4_exp amd/ops/qsa.py is $(wc -l < "$p") lines, expected 1362 (repo version)" >&2; exit 1; }; \
+    p="${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; test "$(wc -l < "$p")" -eq 1386 \
+        || { echo "BUILD FAILED: qwen4_exp amd/ops/qsa.py is $(wc -l < "$p") lines, expected 1386 (repo version)" >&2; exit 1; }; \
     grep -q "_TOPK_KERNEL_MAX_WIDTH" "${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py" \
         || { echo "BUILD FAILED: qsa.py has no gfx906 top-k guard - the base image's stale copy won" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; test "$(wc -l < "$p")" -eq 473 \
         || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 473" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; test "$(wc -l < "$p")" -eq 363 \
         || { echo "BUILD FAILED: indexer_qsa.py is $(wc -l < "$p") lines, expected 363" >&2; exit 1; }; \
-    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272 / qsa 1362+guard / 473 / 363)"; \
+    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272 / qsa 1386+guard / 473 / 363)"; \
     grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' ${_PKG}/vllm/envs.py \
         || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }; \
     rm -rf /stage
