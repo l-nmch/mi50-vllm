@@ -1,0 +1,13 @@
+image,k,columns,rows,result
+hermesbradgharrison/vllm-gfx906:1.37,8192,25828,1,OK rows_mismatched=0
+hermesbradgharrison/vllm-gfx906:1.37,8193,25828,1,OK rows_mismatched=0
+hermesbradgharrison/vllm-gfx906:1.37,11264,25828,1,OK rows_mismatched=0
+hermesbradgharrison/vllm-gfx906:1.37,12192,25828,1,OK rows_mismatched=0
+hermesbradgharrison/vllm-gfx906:1.37,12220,25828,1,OK rows_mismatched=0
+hermesbradgharrison/vllm-gfx906:1.37,12221,25828,1,FAULT Queue error HSA_STATUS_ERROR_INVALID_ALLOCATION
+mi50-vllm:2.1-qsa,8192,25828,1,OK rows_mismatched=0
+mi50-vllm:2.1-qsa,8193,25828,1,OK rows_mismatched=0
+mi50-vllm:2.1-qsa,11264,25828,1,OK rows_mismatched=0
+mi50-vllm:2.1-qsa,12192,25828,1,OK rows_mismatched=0
+mi50-vllm:2.1-qsa,12220,25828,1,OK rows_mismatched=0
+mi50-vllm:2.1-qsa,12221,25828,1,FAULT Queue error HSA_STATUS_ERROR_INVALID_ALLOCATION
