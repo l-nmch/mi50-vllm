@@ -24,7 +24,10 @@ NAME=qsa-ab-flashnext
 PORT=8000
 MODEL=/srv/models/Qwen3.8-Flash-Next-W4A8-ple-int4
 PLE=/srv/models/ple-quant-ours
-CACHE=/srv/vllm-caches/flashnext-working
+# PER-IMAGE cache. A shared cache dir is a confound: vLLM reuses compiled
+# artifacts and `modelinfos` across images, so an A/B "only the tag changed" is not
+# actually one variable (caught by advisor review of the boot #10 vs #11 pair).
+CACHE=/srv/vllm-caches/flashnext-$(echo "$IMG" | tr '/:' '__')
 OUT=/srv/patch-stage/qsa-test
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LOG=$OUT/working-$STAMP.log
