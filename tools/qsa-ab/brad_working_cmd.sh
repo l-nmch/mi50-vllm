@@ -64,11 +64,12 @@ docker run -d --name "$NAME" \
   -e TRITON_CACHE_DIR=/root/.triton/cache \
   -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/torchinductor \
   -e VLLM_MTP_DENSE=1 \
-  -e VLLM_PLE_CPU_OFFLOAD=1 \
-  -e VLLM_PLE_QUANT_DIR=/ple/ples_int4 \
-  -e VLLM_PLE_IPC_PATH=ipc:///tmp/vllm-ple-offload.sock \
-  -e VLLM_PLE_OFFLOAD_READY_TIMEOUT=3600 \
-  -e PLE_OFFLOAD_ANON=1 \
+  $( [ "${PLE_OFFLOAD:-1}" = 1 ] && printf '%s\n' \
+  "-e VLLM_PLE_CPU_OFFLOAD=1" \
+  "-e VLLM_PLE_QUANT_DIR=/ple/ples_int4" \
+  "-e VLLM_PLE_IPC_PATH=ipc:///tmp/vllm-ple-offload.sock" \
+  "-e VLLM_PLE_OFFLOAD_READY_TIMEOUT=3600" \
+  "-e PLE_OFFLOAD_ANON=1" ) \
   -e VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH=1 \
   -e VLLM_MI50_CAR=1 \
   -e VLLM_MI50_CAR_LIB=/opt/car/libcar3.so \
