@@ -1,0 +1,14 @@
+files: image 52  tree 53
+
+# DRIFT — image != tree (2 files)
+  vllm/model_executor/layers/fused_moe/oracle/int_wna16.py
+      image 6f7c351d895f   tree d14514bc4738
+  vllm/models/qwen4_exp/amd/ple_layer.py
+      image 090faabd348a   tree 999e272ed689
+
+# image-only — present in the image, absent from the tree (0)
+
+# tree-only — in the repo, absent from the image (1)
+  vllm/models/qwen4_exp/amd/ple_layer_madvise.py  (e2fabac7ef2a)
+
+# verdict: 2 drifting file(s)
