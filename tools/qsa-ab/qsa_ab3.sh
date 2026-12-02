@@ -31,7 +31,7 @@ set -u
 
 ARM=${1:-}
 case "$ARM" in
-  qsa21) IMG=mi50-vllm:2.1-qsa; PORT=8792 ;;
+  qsa21) IMG=${IMG:-mi50-vllm:2.1-qsa}; PORT=8792 ;;
   rc2)   IMG=mi50-vllm:rc2;     PORT=8791 ;;
   *)     echo "usage: $0 qsa21|rc2" >&2; exit 2 ;;
 esac
@@ -48,6 +48,11 @@ GMU=${GMU:-0.90}
 MBT=${MBT:-1632}
 SEQS=${SEQS:-4}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-1200}      # 20 min from `docker run`, per Brad
+# MTP speculative decoding, as the runbook runs it. Overridable so a diagnostic can drop it:
+#   SPEC='' ./qsa_ab3.sh qsa21
+SPEC=${SPEC-'{"method":"mtp","num_speculative_tokens":3}'}
+SPEC_ARGS=()
+[ -n "$SPEC" ] && SPEC_ARGS=(--speculative-config "$SPEC")
 export STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LOG=$OUT/$ARM-$STAMP.log
 CACHE=/srv/vllm-caches/qsa-ab-$ARM
@@ -79,20 +84,26 @@ docker rm -f "$NAME" >/dev/null 2>&1
 docker run -d --name "$NAME" \
   --network host \
   --device=/dev/kfd --device=/dev/dri --group-add video --group-add 993 \
-  --ipc=host --cap-add=SYS_NICE --cap-add=IPC_LOCK \
+  --ipc=host --cap-add=SYS_NICE --cap-add=IPC_LOCK --cap-add=SYS_PTRACE \
   --security-opt seccomp=unconfined \
   -v "$MODEL":/model:ro \
   -v "$CFG":/model/config.json:ro \
   -v "$PLE":/ple:ro \
-  -v /srv/patch-stage/ship/transformers/configuration_utils.py:/usr/local/lib/python3.12/dist-packages/transformers/configuration_utils.py:ro \
-  -v /srv/patch-stage/ship/vllm/models/qwen4_exp/amd/ple_layer.py:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ple_layer.py:ro \
-  -v /srv/patch-stage/ki/mtp_dense.py:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/mtp.py:ro \
-  -v /srv/patch-stage/ki/int_wna16_gfx906.py:/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py:ro \
+  $( [ "${NO_OVERLAYS:-0}" = 1 ] || printf '%s\n' \
+  "-v /srv/patch-stage/ship/transformers/configuration_utils.py:/usr/local/lib/python3.12/dist-packages/transformers/configuration_utils.py:ro" \
+  "-v ${PLE_LAYER:-/srv/patch-stage/ship/vllm/models/qwen4_exp/amd/ple_layer.py}:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ple_layer.py:ro" \
+  "-v /srv/patch-stage/ki/mtp_dense.py:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/mtp.py:ro" \
+  "-v /srv/patch-stage/ki/int_wna16_gfx906.py:/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py:ro" ) \
+  $( [ -n "${QSA_SRC:-}" ] && printf '%s\n' \
+  "-v $QSA_SRC/vllm/models/qwen4_exp/amd/ops/qsa.py:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/ops/qsa.py:ro" \
+  "-v $QSA_SRC/vllm/models/qwen4_exp/amd/qsa.py:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/qsa.py:ro" \
+  "-v $QSA_SRC/vllm/models/qwen4_exp/amd/indexer_qsa.py:/usr/local/lib/python3.12/dist-packages/vllm/models/qwen4_exp/amd/indexer_qsa.py:ro" ) \
   -v "$CACHE/vllm":/root/.cache/vllm:rw \
   -v "$CACHE/triton":/root/.triton/cache:rw \
   -v "$CACHE/torchinductor":/root/.cache/torchinductor:rw \
   -e TRITON_CACHE_DIR=/root/.triton/cache \
   -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/torchinductor \
+  ${ALLOC_CONF:+-e PYTORCH_CUDA_ALLOC_CONF="$ALLOC_CONF"} \
   -e HIP_VISIBLE_DEVICES=0,1,2,3 \
   -e VLLM_PLE_CPU_OFFLOAD=1 \
   -e VLLM_PLE_QUANT_DIR=/ple/ples_int4 \
@@ -101,6 +112,8 @@ docker run -d --name "$NAME" \
   -e PLE_OFFLOAD_ANON=1 \
   -e VLLM_MTP_DENSE=1 \
   -e VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH=1 \
+  -e NCCL_P2P_DISABLE=1 \
+  -e RCCL_P2P_DISABLE=1 \
   -e FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE \
   -e VLLM_USE_V2_MODEL_RUNNER=1 \
   "$IMG" \
@@ -115,7 +128,7 @@ docker run -d --name "$NAME" \
     --max-num-seqs "$SEQS" \
     --max-num-batched-tokens "$MBT" \
     --gpu-memory-utilization "$GMU" \
-    --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
+    ${SPEC_ARGS[@]+"${SPEC_ARGS[@]}"} \
     --compilation-config '{"cudagraph_capture_sizes":[4,8,12,16,24,32,40],"cudagraph_mode":"FULL"}' \
     --skip-mm-profiling \
     --trust-remote-code \

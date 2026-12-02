@@ -108,6 +108,42 @@ fullctx  budget 262144 = maxpos -> addressable 65536 -> token_topk 65536 -> bloc
 selection only runs at its full 16384 width when `seq_len > 4 × 16384 = 65,536` tokens. Hence an
 ~80k-token prompt, not merely "a long one".
 
+## ✅ THE WORKING RECIPE (2026-12-02) — `brad_working_cmd.sh`
+
+**This is the one that boots and serves.** Everything else in this directory is diagnostic scaffolding
+around it. `brad_working_cmd.sh` is Brad's known-good Flash-Next command with the `/srv` paths mapped.
+
+```
+image            hermesbradgharrison/vllm-gfx906:1.37
+mounts           model + /ple (int4 sidecar) + caches + optionally the three tree QSA files
+                 NO ple_layer.py / int_wna16 / mtp overlays — the image carries them
+flags            TP4, EP, float16, mamba float32, maxlen 262144, seqs 10, MBT 512,
+                 gmu 0.93, MTP k=3, capture [4..40] FULL, CAR on,
+                 --shm-size=32g  (NOT --ipc host), NO PYTORCH_CUDA_ALLOC_CONF
+```
+
+Two env knobs the recipe needs on this box:
+
+| knob | why |
+|---|---|
+| `SHM_PRIVATE=1` | uses `--shm-size=32g` instead of `--ipc host`. `/dev/shm` holds 411 stale root-owned `nccl-*`/`psm_*` segments (no sudo to remove them), and the engine then loops `shm_broadcast.py:812 No available shared memory broadcast block` forever with the container `Up` and no error. |
+| `MBT=512` | the 16384-wide QSA output buffers cost `MBT × 65539 × 4 B × 12 layers`; at MBT 1600 that is 4.69 GiB/card and KV starves (`3.68 GiB KV needed > 1.23 GiB available`). At 512 it is 1.50 GiB and the boot fits. **`block_topk` is unaffected** — it depends only on `indexer_budget` and `max_model_len`. |
+
+Result (image 1.37 + the three tree QSA files + `indexer_budget 262144`):
+
+```
+READY 546 s · KV 359,790 tokens · PleOffload registered ×4
+(Worker_TP0_EP0) WARNING [qsa.py:964] QSA selection width 16384 is beyond the top-k kernel's
+                 verified ceiling (8192); using the reference selection path (correct, but untuned).
+request: 103,312 prompt tokens, 64 decode steps, 9.54 s, coherent output
+illegal memory access 0 · HSA 0 · hipErrorInvalidValue 0 · OutOfMemoryError 0
+```
+
+**Do not mount the repo's `ple_layer.py`.** The image has `Qwen4ExpNGramEmbedding(PleOffloadLayer)`;
+the repo tree has `Qwen4ExpNGramEmbedding(nn.Module)` under the same name, and
+`vllm/v1/ple_offload/connector.py:188` requires the former — mounting the tree copy forces
+`RuntimeError: … the model has no PleOffloadLayer`. That overlay is what broke the first eight boots.
+
 ## Result of the 2026-12-01 run (llama-dev stopped, plain docker)
 
 Every attempt failed during **weights formatting**, never in the QSA selection:
@@ -135,6 +171,53 @@ by PyTorch, and 55.96 MiB is reserved by PyTorch but unallocated.
 **What is NOT proven:** the guarded *runtime* path. The `illegal memory access` premise is unproven
 because no configuration reached the selection at all. The remaining suspect is ~6–12 GiB per card
 held outside the PyTorch allocator before the repack's 200–800 MiB transient.
+
+## Diagnosis 2026-12-01 (late) — what actually blocks the boot
+
+Three diagnostic boots on free cards, recorded in `diag-*/`:
+
+| experiment | result |
+|---|---|
+| **stock config** (`budget 2048` → `block_topk 512`) | **same failure as the trigger config** — QSA is not implicated |
+| `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` | **`OutOfMemoryError: 0`** — the repack OOM was allocator fragmentation; the boot runs past it |
+| MTP dropped | per-card peaks even out at 18.73/18.56/18.53/18.53 vs 18.62/18.62/18.59/**30.25** with MTP |
+
+With the OOM cleared, the boot stops at worker init on 3 of 4 ranks:
+
+```
+RuntimeError: VLLM_PLE_CPU_OFFLOAD is enabled, but the model has no PleOffloadLayer
+```
+
+That is structural, not a mount problem:
+
+```
+Qwen4ExpPLELayer MRO: ['Qwen4ExpPLELayer', 'Module', 'MambaBase', 'AttentionLayerBase']
+issubclass(Qwen4ExpPLELayer, PleOffloadLayer) = False
+```
+
+`vllm/v1/ple_offload/connector.py:188` requires `isinstance(module, PleOffloadLayer)`; the class is
+`(nn.Module, MambaBase)` in the repo tree, `patch-stage/ship`, `patch-stage/image-1.33`,
+`patch-stage/ple-port`, and in images `v31-dflash:1.37`, `v31-dflash:car`,
+`hermesbradgharrison/vllm-gfx906:0.31.0-dot4-ptqr`. The sidecar is gated only on
+`envs.VLLM_PLE_CPU_OFFLOAD` (`gpu_worker.py:1966`), so it cannot be skipped while keeping the 4-bit
+table.
+
+**Note for anyone reading logs:** a 15 s sampler sees the *plateau* (~18.7 GiB/card), not the repack
+transient. Host `rocm-smi`, the container's own `rocm-smi` and the allocator agree at the spike
+(~31–32 GiB of a 31.98 GiB card). Do not conclude "half the card was free" from a coarse sample.
+
+## Environment knobs the harness accepts
+
+| var | default | purpose |
+|---|---|---|
+| `CFG` | `config-fullctx.json` | override the model config (pass the checkpoint's own for the stock control) |
+| `SPEC` | MTP k=3 JSON | set to `''` to drop speculative decoding |
+| `ALLOC_CONF` | unset | passed as `PYTORCH_CUDA_ALLOC_CONF`; `expandable_segments:True` clears the repack OOM |
+| `GMU` / `MBT` / `SEQS` | 0.90 / 1632 / 4 | launch numbers (see the history table above) |
+| `BOOT_TIMEOUT` | 1200 | seconds from `docker run` to `Application startup complete` |
+
+`diag_boot.sh <label> [config]` wraps one arm with per-15 s sampling of host VRAM, the container's
+own VRAM view, per-process VRAM and host RAM.
 
 ## Reproducibility warning — this blocks any future image, not just this one
 
