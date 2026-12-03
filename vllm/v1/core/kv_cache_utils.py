@@ -2510,7 +2510,46 @@ def update_kv_cache_capacity(
 ) -> None:
     """Store and log the resolved KV cache capacity."""
     num_tokens, max_concurrency = get_kv_cache_capacity(vllm_config, kv_cache_config)
-    vllm_config.cache_config.kv_cache_size_tokens = num_tokens
+    # KV GEOMETRY dump — one line, the whole allocation: blocks x page_size vs the
+    # sizing pool, per-group page bytes, the per-request block demand and which
+    # limit (device pool vs hisparse host pool) binds the token count.
+    _grp_dump = []
+    _nbpr = 0
+    _hbpr = 0
+    _dev_page_sum = 0
+    for _g in kv_cache_config.kv_cache_groups:
+        _spec = _g.kv_cache_spec
+        _layers = len(getattr(_spec, "kv_cache_specs", {}) or {}) or 1
+        _psz = int(getattr(_spec, "page_size_bytes", 0))
+        _req = (_spec.max_memory_usage_bytes(vllm_config) + _psz - 1) // _psz
+        if _g.host_resident:
+            _hbpr += _req
+        else:
+            _nbpr += _req
+            _dev_page_sum += _psz
+        _one = next(iter(getattr(_spec, "kv_cache_specs", {}).values()), None) or _spec
+        _kvh = getattr(_one, "num_kv_heads", None)
+        _hs = getattr(_one, "head_size", None)
+        _grp_dump.append(
+            f"L{_layers} psz={_psz} req={_req} host={int(_g.host_resident)} "
+            f"kvh={_kvh} hs={_hs} {type(_spec).__name__}"
+        )
+    _limits = []
+    if _nbpr:
+        _limits.append(kv_cache_config.num_blocks / _nbpr)
+    if _hbpr:
+        _limits.append(
+            (kv_cache_config.hisparse_host_num_blocks or 0) / _hbpr
+        )
+    logger.info(
+        "KV GEOMETRY: block_size=%d dtype=%s num_blocks=%d host_blocks=%s "
+        "blocks_per_req(dev=%d host=%d) limits=[%s] binding=%.4f "
+        "dev_pool=%.3f GiB groups=[%s] tokens=%d",
+        vllm_config.cache_config.block_size,
+        vllm_config.cache_config.cache_dtype,
+        kv_cache_config.num_blocks,
+        kv_cache_config.hisparse_host_num_blocks,
+        _nbpr, _hbpr,
     vllm_config.cache_config.kv_cache_max_concurrency = max_concurrency
     max_model_len = vllm_config.model_config.max_model_len
     device_type = vllm_config.device_config.device_type
