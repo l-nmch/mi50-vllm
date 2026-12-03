@@ -163,24 +163,12 @@ Security reviewers should start with [`SECURITY.md`](SECURITY.md),
 for the project security policy, threat model, deployment assumptions, and
 vulnerability process.
 
-- **gfx906 kernel work**: [`docs/gfx906/`](docs/gfx906/) — the gfx906
-  optimization hub: measured ISA facts, latency-hiding patterns, and the
-  LDS layout standard for MI50, plus the change inventory, benchmark
-  record (`README.md`, the `DEVLOG-*.md` set), run/build recipes
-  (`running.md`), and the roadmap (`ROADMAP.md` for open work,
-  `REFRIGERATOR.md` for parked items). Read the kernel notes before
-  writing or modifying gfx906 kernels or interpreting kernel benchmarks.
-  **Clocks/DVFS**: read [`docs/gfx906/dvfs-mi50.md`](docs/gfx906/dvfs-mi50.md)
-  before trusting any standalone benchmark (idle mclk 350 MHz vs 1 GHz under
-  load; ATen `mm` standalone ≠ the production dispatch — see the "standalone-≠production trap").
-  **Profiling methods**: same doc has the official-vLLM-vs-CUDA-event-harness
-  comparison + verdict (harness stays: only per-module GPU-time method on this
-  host; nsys untested/absent). Full process → skill
-  `mi50-kernel-time-benchmarking`.
-  **Dev logs**: read
-  [`AGENTS.md`](docs/gfx906/AGENTS.md) before writing/updating any
-  `DEVLOG-*.md`/dev-log in `docs/gfx906/` (verdict-first entries, gate
-  rules, grouping, merge-train budget).
+- **gfx906 kernel work**: this fork is gfx906-only. The measured ISA facts, latency-hiding
+  patterns, LDS layout standard and the MI50 clock trap live in the wiki
+  (`mi50-vllm/raw/repo-docs-2026-12-03/gfx906/`). Read `dvfs-mi50.md` before trusting any
+  standalone benchmark (idle mclk 350 MHz vs 1 GHz under load; ATen `mm` standalone is not
+  the production dispatch), and `lds-layout.md` / `dequant-instructions.md` before writing or
+  modifying a gfx906 kernel. Profiling methods and their verdict are in the same DVFS doc.
 - **Editing these instructions**:
   [`docs/contributing/editing-agent-instructions.md`](docs/contributing/editing-agent-instructions.md)
   — Rules for modifying AGENTS.md or any domain-specific guide it references.

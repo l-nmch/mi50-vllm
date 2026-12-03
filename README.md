@@ -69,7 +69,7 @@ apart.
 
 TP4, Qwen3.8-27B W8A8 GS128, DFlash2 NS7, 262144 ctx, temp 0, median of 5 with 2 warmups discarded:
 
-![Decode and prefill](docs/gfx906/charts/rc2-tg-pp-20261128.png)
+![Decode and prefill](docs/assets/rc2-tg-pp-20261128.png)
 
 | | C1 / 1k | C8 / 8k | C16 / 32k | 128k |
 |---|---|---|---|---|
