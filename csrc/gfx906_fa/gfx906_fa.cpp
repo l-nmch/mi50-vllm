@@ -533,7 +533,7 @@ torch::Tensor gfx906_fa_forward(
         // prefill+decode steps that streamed each decoding sequence's whole
         // context once per chunk-token: the O(live-context) multi-batch
         // prefill tax (~16 s/step tail at 4x120k, the 75-min "stall";
-        // docs/gfx906/ttft-prefill-stall.md §13.14–13.16). Clamp pad tiles
+        // the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/ttft-prefill-stall.md §13.14–13.16). Clamp pad tiles
         // (t*ncols1 >= n_q[b]) to 0 — the launcher already guards all-empty
         // rows (kv_max=0 -> weights exp(-inf)=0, output rows unused).
         // n_q[b] = seq_len[b] - q_abs_offset[b]; present exactly when the

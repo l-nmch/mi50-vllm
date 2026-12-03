@@ -460,7 +460,7 @@ def apply_top_k_top_p(
 
     # SYV-4 (gfx906): small-batch top-k/top-p without the full-vocab sort.
     # Technique ported from syv-ai/qwen38-27b-rtx3090 (docs/optimizations.md,
-    # fetched 2026-09-02; see docs/gfx906/RECON-syv-qwen38-27b-rtx3090.md
+    # fetched 2026-09-02; see the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/RECON-syv-qwen38-27b-rtx3090.md
     # SYV-4); implementation is ours for the gfx906 ROCm path. The pytorch
     # path below sorts all ~248k logits per row (~0.35 ms at B=1); when every
     # row's k is small and host-known, torch.topk(k) + a threshold mask is
@@ -510,7 +510,7 @@ def apply_top_k_top_p_sort_free(
     """SYV-4: top-k/top-p without sorting the full vocabulary.
 
     Technique ported from syv-ai/qwen38-27b-rtx3090 (docs/optimizations.md,
-    fetched 2026-09-02; see docs/gfx906/RECON-syv-qwen38-27b-rtx3090.md
+    fetched 2026-09-02; see the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/RECON-syv-qwen38-27b-rtx3090.md
     SYV-4); implementation is ours for the gfx906 ROCm path.
 
     Equivalent to ``apply_top_k_top_p_pytorch`` for batches where every row's

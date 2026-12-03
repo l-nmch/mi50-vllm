@@ -610,7 +610,7 @@ class Gfx906FAImpl(AttentionImpl):
     # capture-time generation. Under EXACT (pre-fix policy) the sticky
     # _gather_captured latch retires on every Sk change — the unbounded
     # growth behind the 256k Qwen3.8-27B TP=2 prefill OOM (see
-    # docs/gfx906/oom-256k-prefill.md, plan-gfx906-fa-fix.md §1).
+    # the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/oom-256k-prefill.md, plan-gfx906-fa-fix.md §1).
     # Keyed by data_ptr: unique for every live tensor, and a retained
     # tensor is never freed, so its VA can never be reused and no entry
     # can ever be overwritten (a shape key could collide between two
@@ -1178,7 +1178,7 @@ class Gfx906FAImpl(AttentionImpl):
         chunked prefill reuses it forever — no per-chunk realloc/retire
         churn (the unbounded _gather_retired growth that drained the
         ~2 GiB post-capture headroom in the 256k Qwen3.8-27B TP=2
-        prefill; docs/gfx906/oom-256k-prefill.md,
+        prefill; the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/oom-256k-prefill.md,
         plan-gfx906-fa-fix.md). Width-wider-than-live is safe: the
         persistent gather's work is live-bounded (device-side seq_lens)
         and the FA kernel cuts each sequence at kv_max, never at Sk.

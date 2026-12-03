@@ -3,7 +3,7 @@
 """NH-2 — int8 in-kernel W8A16 (channel) GEMV/GEMM at Nemotron's dense shapes.
 
 Probe (launch-regime evidence) for the NH-2 item in
-docs/gfx906/ROADMAP.md: the CT W8A16 channel-dequant scheme currently
+the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/ROADMAP.md: the CT W8A16 channel-dequant scheme currently
 dequantizes the packed int8 to fp16 at load and serves it through the
 unquantized GEMV family (LLMM1 rpb=4 at Nemotron's K=2688/4096). This
 sweeps the int8 in-kernel path (Triton GEMV M=1 / GEMM M>1, signed

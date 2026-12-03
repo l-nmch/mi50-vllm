@@ -11,7 +11,7 @@ production adapter (`forward_vit`) or the production launcher entry
 the old arm is the pre-FA-D96 behaviour (72/96 -> 128), the new arm is
 72/96 -> 96.
 
-Follows docs/gfx906/dvfs-mi50.md: hot loop, block-of-10 event pairs,
+Follows the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/dvfs-mi50.md: hot loop, block-of-10 event pairs,
 deciles (not just median), concurrent mclk sampling with a **hard
 >= 900 MHz gate** (cold-clock data must not be silently reusable).
 

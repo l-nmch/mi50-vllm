@@ -152,7 +152,7 @@ def main() -> int:
     print("    gfx906.cu / moe_q_gemm_gfx906.cu)")
     print("  - FA-Q8 P·V still runs v_pk_mul_f16 + v_pk_add_f16 (fp16 acc); a dot2")
     print("    rewrite halves P·V instruction count with fp32-acc — candidate, see")
-    print("    docs/gfx906/dequant-instructions.md + roadmap M3.")
+    print("    the wiki, mi50-vllm/raw/repo-docs-2026-12-03/gfx906/dequant-instructions.md + roadmap M3.")
     return 0
 
 
