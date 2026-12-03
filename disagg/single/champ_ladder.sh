@@ -157,7 +157,12 @@ fi
 # handled statistically: two discarded warmups per rung + median of 5.
 
 say "-- burn: 8 x 2000 tok at long-context (vnext parity: prompt-repeat 32)"
-RP=$(python3 -c "print(' '.join(['The quick brown fox jumps over the lazy dog while the clock ticks steadily.']*32))")
+# Burn prompt: the canonical 27B protocol repeats this sentence 32x. Override with
+# BURN_PROMPT="..." for models that emit EOS on it — e.g. Flash-Next echoes the
+# sentence once then stops at temp 0, tripping the empty-warmup abort (2026-12-03).
+# Pass BURN_PROMPT through env from the caller; the 27B default is unchanged.
+BURN_PROMPT=${BURN_PROMPT:-$(python3 -c "print(' '.join(['The quick brown fox jumps over the lazy dog while the clock ticks steadily.']*32))")}
+RP="$BURN_PROMPT"
 for R in $(seq 1 8); do
   RSP=$(curl -s --max-time 3600 "http://127.0.0.1:$PORT/v1/completions" -H 'Content-Type: application/json' \
     -d "$(python3 -c "import json,sys; print(json.dumps({'model':'$NAME_SERVED','prompt':sys.argv[1],'max_tokens':2000,'temperature':0}))" "$RP")")
