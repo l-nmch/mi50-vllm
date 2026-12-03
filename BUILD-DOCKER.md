@@ -1,4 +1,11 @@
-# PROJECT FOCUS (2026-11-03)
+# PROJECT FOCUS (2026-11-03) — HISTORICAL, see the banner
+
+> **This page is the build lineage, not the build.** It records how the `v31-dflash:*` chain was
+> assembled in Oct–Nov 2026. The shipped recipe is now **`images/v31-dflash/Dockerfile.kernels`** —
+> one stage on the published base, buildable from a clean clone with no `--build-arg` (see README
+> → Getting started). Where this page says "currently running", read "running in November": prod is
+> now `mi50-vllm:rc2`, and the Flash-Next W4A8 lane it calls dormant boots and serves.
+> Kept because the layering and the kernel-provenance notes below are still how the tree got here.
 
 **Production is the 27B on a split PP/TG topology with Mooncake** - TP2 prefill + TP2 decode, Mooncake as
 both the KV handoff (HIP IPC, ~3.8 GB/s) and the L1/L2 cache (32 GB DRAM + 2 TB SATA). The Flash-Next W4A8

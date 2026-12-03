@@ -37,6 +37,18 @@ PCIe P2P between the cards has to work. The preflight gate is mandatory and the 
 
 ## Getting started
 
+Build one image from a clean clone — one command, no `--build-arg`:
+
+```bash
+docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.0.0 .
+```
+
+The recipe is a single stage on the published base (`hermesbradgharrison/mi50-vllm:2.0.0`). Every fork
+file it installs is asserted at build time — line counts plus the marker strings for the QSA top-k
+guard, the chunked WNA16 repack, the KV sizing print and the CAR seam — so a base that would silently
+ship an older copy fails the **build** instead of the boot. That failure mode is real: it shipped once
+and died with `torch.OutOfMemoryError` inside the FA gather on a 159k-token prompt.
+
 Regular serving will automatically use custom kernels if model is correct, logs will clearly state any issues you may run into while attempting to use the forks custom flags.
 
 To use split PP/TG serving, point your agent at [`disagg/AGENTS.md`](disagg/AGENTS.md)  it covers setup, boot, the verification checks that actually mean something, and the traps that cost real time.
@@ -105,8 +117,8 @@ Notes on that command:
 - https://huggingface.co/curvedinf/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR
 - https://huggingface.co/curvedinf/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR
 
-**W2A8 MoE**
-- https://huggingface.co/bradharrison/Qwen3.8-Flash-Next-W4A8-INT4-PLE (note this model is broken and probably not using outside of testing.  I am in the process of creating a new one)
+**W4A8 MoE**
+- https://huggingface.co/bradharrison/Qwen3.8-Flash-Next-W4A8-INT4-PLE — Flash-Next W4A8 body with an int4 PLE table. Boots and serves TP4 at 262k on the current image (PLE registered 4/4, table host-resident). The table is **not** in the checkpoint, so it needs a separately quantised table directory via `VLLM_PLE_QUANT_DIR`.
 
 **W4A8 dense**
 - https://huggingface.co/bradharrison/Qwen3.8-27B-W4A8-GPTQ-GS128
