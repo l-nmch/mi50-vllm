@@ -75,22 +75,25 @@ switched off. The sizing print (`gpu_worker.py:921`) is unconditional — it is 
 
 ## Collectives
 
-Two opt-in all-reduce paths beside the default. `cuda_communicator.py` degrades to the default custom
-all-reduce rather than aborting, so neither can take a boot down.
+This fork **takes over vLLM's built-in custom all-reduce pathway**. The call sites and the seam are
+stock; the implementation behind them is ours. CAR — **Custom All-Reduce** — is the PCIe-P2P
+collective that runs there instead of the stock kernel, and if it cannot start the seam hands the
+work back to stock rather than aborting the boot. All paths here are opt-in.
 
 - `VLLM_GFX906_HOST_AR=1` — host-side all-reduce (off); `_MAXELEM` (16384), `_LIB`, `_SHM`, `_WORKER`, `_ALLOW_CAPTURE`.
 - `VLLM_GFX906_PERSISTENT_AR=1` — persistent-kernel all-reduce (off); `_LIB`, `_CAPTURE_ONLY`, `_IN_GRAPH_CAPTURE`.
 
-A third, CAR, is in its own section below: it runs, but it is not a default.
+CAR is in its own section below, because it now has a proof.
 
 ## Experimental — runs, not default
 
 Work that has been proven on hardware and is still opt-in. Not finished, not abandoned: enabled by a
 flag, safe to try, and it will not surprise you by being on.
 
-**CAR — a purpose-built PCIe-P2P all-reduce for TP4.** Measured 5.18x RCCL at 1 token and ~8.5 % of a
-decode step. Enabled on all four ranks in the Flash-Next release boot of 2026-12-03 and served clean;
-still opt-in because it has not been exercised on the W8A8 27B path, where it crashes (below).
+**CAR — Custom All-Reduce, TP4 over PCIe P2P.** The replacement implementation inside the custom
+all-reduce pathway described above. Measured 5.18x RCCL at 1 token and ~8.5 % of a decode step.
+Enabled on all four ranks in the Flash-Next release boot of 2026-12-03 and served clean; still opt-in
+because it has not been exercised on the W8A8 27B path, where it crashes (below).
 
 - `VLLM_MI50_CAR=1` — turns CAR on (off by default).
 - `VLLM_MI50_CAR_LIB=/opt/car/libcar3.so` — the collective library.
@@ -103,13 +106,13 @@ still opt-in because it has not been exercised on the W8A8 27B path, where it cr
   at world=4 (later ones correct). That measurement predates the Flash-Next boot above and is why CAR is
   not on by default.
 
-## PLE CPU offload
+## PLE n-gram table in host memory
 
-Quantised n-gram tables held in host RAM instead of VRAM. Vendored from
-[leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) at `160184aa` (branch
-`rdna2/qwen38-flash-next`, 2026-11-05, Apache-2.0, no NOTICE file upstream).
+The quantised PLE table lives in system RAM instead of VRAM, so the cards hold only the model.
+Vendored from [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) at `160184aa`
+(branch `rdna2/qwen38-flash-next`, 2026-11-05, Apache-2.0, no NOTICE file upstream).
 
-- `VLLM_PLE_CPU_OFFLOAD=1` — enables the offload path (off).
+- `VLLM_PLE_CPU_OFFLOAD=1` — turns the offload path on (off by default).
 - `VLLM_PLE_QUANT_DIR=/ple/ples_int4` — quantised-table directory; required when the checkpoint ships no table.
 - `VLLM_PLE_DISK_OFFLOAD_DIR` — disk-resident table variant instead of RAM (unset).
 - `PLE_OFFLOAD_ANON=1` — anonymous host memory; `0` (default) is file-backed and evictable.
