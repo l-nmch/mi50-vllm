@@ -44,12 +44,15 @@ A drop-in replacement for
 - `/usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py`
 - `/opt/gfx906-overlays/w4a8_lanecol.py`
 
-## Variants kept on purpose — do not ship either
+## Two variants that were tried and are not shipped
 
-| file | what | verdict |
+Both source files were removed from the repo; they remain in git history. The results are the part
+worth keeping.
+
+| variant | what it did | verdict |
 |---|---|---|
-| `w4a8_lanecol_lib_split_acc_REJECTED.cu` | 2-way accumulator split (`acc[m][2]`, two independent `sdot4` chains summed in the epilogue) | **Built and measured: BIT-EXACT, ZERO speedup** (1.00× at M=1/2/4/8, all six shapes). Falsifies the "32-deep serial chain is the limiter" hypothesis. Costs VGPRs for nothing. |
-| `w4a8_lanecol_lib_u8_UNMEASURED.cu` | 2 groups in flight (8 `uint4` loads staged before the first group's epilogue) to stop the pipeline draining at each G128 boundary | **Built (`BUILD_EXIT=0`) but never measured.** `.so` is 563 464 B vs 379 736 shipped — a +48 % jump that looks like register spilling, the same failure that made `<8,8>` 139 ms. Treat as probably-bad until the bit-exact + timing test runs. |
+| 2-way accumulator split | `acc[m][2]` — two independent `sdot4` chains summed in the epilogue | **Built and measured: BIT-EXACT, ZERO speedup** (1.00× at M=1/2/4/8, all six shapes). Falsifies the "32-deep serial chain is the limiter" hypothesis. Costs VGPRs for nothing. |
+| 2 groups in flight | 8 `uint4` loads staged before the first group's epilogue, to stop the pipeline draining at each G128 boundary | **Built (`BUILD_EXIT=0`) but never measured.** The `.so` came out 563,464 B against 379,736 shipped — +48 %, which reads as register spilling, the same failure that made `<8,8>` 139 ms. Treat as probably-bad until timed. |
 
 ## `tools/` — the harnesses
 
@@ -58,9 +61,8 @@ A drop-in replacement for
 - `bench_multipass.py` — kernel-only cross-check of the multi-pass idea.
 - `test_multipass_loader.py` — correctness gate for the loader patch: runs both routes on identical
   inputs and diffs them (must be 0.000000), then times both.
-- `test_split_acc.py` — old `.so` vs new `.so` side by side; produces the bit-exactness column.
 
-All four must be run with the box quiet; they fail loudly if the anchors miss (fp16 4096³ ≥ 10 TFLOPS,
+All three must be run with the box quiet; they fail loudly if the anchors miss (fp16 4096³ ≥ 10 TFLOPS,
 1 GiB copy ≥ 700 GB/s).
 
 ## Open, in priority order
