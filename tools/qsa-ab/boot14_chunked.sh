@@ -5,11 +5,11 @@
 set -eu
 NAME=qsa-ab-boot14
 IMG=${IMG:-mi50-vllm:2.1-qsa}
-MODEL=/srv/models/Qwen3.8-Flash-Next-W4A8-ple-int4
-PLE=/srv/models/ple-quant-ours
-CFG=/srv/worktrees/disagg/tools/qsa-ab/config-fullctx.json
-CACHE=/srv/vllm-caches/boot14
-CHUNK=/srv/patch-stage/qsa-test/chunk/int_wna16.py
+MODEL=${MODEL:-/srv/models/Qwen3.8-Flash-Next-W4A8-ple-int4}
+PLE=${PLE:-/srv/models/ple-quant-ours}
+CFG=${CFG:-/srv/worktrees/disagg/tools/qsa-ab/config-fullctx.json}
+CACHE=${CACHE:-/srv/vllm-caches/boot14}
+CHUNK=${CHUNK:-/srv/patch-stage/qsa-test/chunk/int_wna16.py}
 mkdir -p "$CACHE"/{vllm,triton,inductor}
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
