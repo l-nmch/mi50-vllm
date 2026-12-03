@@ -30,6 +30,9 @@ You will not see improvements with any other format.
 
 The custom kernels are for W4 / W8A8 GPTQ GS128 **only**. (W4 uses 8-bit activations.)
 
+Nothing above needs enabling: the policy layer reads the checkpoint's quant format and turns the matching
+kernels on. `FORK-CHANGES.md` carries the switch that turns each one back off.
+
 ## Requirements
 
 PCIe P2P between the cards has to work. The preflight gate is mandatory and the boot refuses without it.
@@ -40,7 +43,7 @@ PCIe P2P between the cards has to work. The preflight gate is mandatory and the 
 Build one image from a clean clone — one command, no `--build-arg`:
 
 ```bash
-docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.0.0 .
+docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.1.0 .
 ```
 
 The recipe is a single stage on the published base (`hermesbradgharrison/mi50-vllm:2.0.0`). Every fork
@@ -58,8 +61,9 @@ To use split PP/TG serving, point your agent at [`disagg/AGENTS.md`](disagg/AGEN
 
 ## Everything added to the fork
 
-[`FORK-CHANGES.md`](FORK-CHANGES.md) lists every addition with its environment variables, and separates what's
-shipped from what's still work in progress.
+[`FORK-CHANGES.md`](FORK-CHANGES.md) lists every addition with its environment variables — and, for
+everything that is on by default, the value that turns it off. Shipped and work-in-progress are kept
+apart.
 
 ## Benchmarks
 
@@ -85,10 +89,7 @@ docker run -d --name mi50-tp4 \
   -e VLLM_USE_V2_MODEL_RUNNER=1 \
   -e FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE \
   -e HIP_VISIBLE_DEVICES=0,1,2,3 \
-  -e VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1 \
-  -e VLLM_GFX906_DOT4=col \
-  -e VLLM_GFX906_SINGLE_LAYOUT=1 \
-  hermesbradgharrison/mi50-vllm:2.0.0 vllm serve /models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR \
+  hermesbradgharrison/mi50-vllm:2.1.0 vllm serve /models/Qwen3.8-27B-GPTQ-INT8-W8A8-GS128-PTQR \
     --served-model-name qwen27b \
     --tensor-parallel-size 4 --dtype float16 --kv-cache-dtype float16 \
     --mamba-ssm-cache-dtype float32 \
@@ -100,13 +101,16 @@ docker run -d --name mi50-tp4 \
     --speculative-config '{"method":"dflash","model":"/models/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR","num_speculative_tokens":7,"kv_cache_dtype":"float16","attention_backend":"CUSTOM"}'
 ```
 
+That is the whole command. The fork's kernels and the policy layer pick themselves from the
+checkpoint's quant format — there is no flag to add for dot4, the single weight layout, or the
+profile-time graph estimate, and [`FORK-CHANGES.md`](FORK-CHANGES.md) is where you go to turn any of
+them *off*.
+
 Notes on that command:
 
-- `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1` is what makes the engine use its measured cudagraph reserve
-  instead of the stock estimate. Leaving it at `0` costs roughly a quarter of your KV cache.
-- With the profiler on you can drop the manual cudagraph tuning. `--compilation-config` may be omitted
-  entirely: vLLM then generates the capture sizes from `--max-num-seqs`, so keep `--max-num-seqs` at or
-  above the largest batch you actually serve, or the bigger batches run without graphs.
+- `--compilation-config` may be omitted entirely: with the graph estimate on (the default) vLLM
+  generates the capture sizes from `--max-num-seqs`, so keep `--max-num-seqs` at or above the largest
+  batch you actually serve, or the bigger batches run without graphs.
 - Drop `--speculative-config` (and the DFlash2 model) if you are not running a drafter.
 - Drop `--enable-prefix-caching` for prefill benchmarking — a cache-enabled server will not measure prefill.
 - `KV tokens:` in the boot log is the number that matters; read it there rather than comparing to anyone else's.
