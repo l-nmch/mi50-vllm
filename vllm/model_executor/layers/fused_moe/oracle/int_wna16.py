@@ -1780,53 +1780,45 @@ def _repack_w4a16_wna16_layout(
     scales: torch.Tensor,
     qzeros: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    """MoeWNA16 N-first uint8 layout (see _repack_w4a16_gfx906_expert)."""
+    """MoeWNA16 N-first uint8 layout (see _repack_w4a16_gfx906_expert).
+
+    Per-expert. The whole-set form materialises ~2.4 GiB of int32 temporaries for
+    the w13 set at TP4/EP4 (E=128, N=1280, K=2560): b, lo and hi are 800 MiB each
+    on a 32 GiB card, which OOMs during load before PLE registration. The nibble
+    arithmetic is identical per expert, so the packed bytes are unchanged and the
+    peak transient drops to ~19 MiB. (Pattern mirrors
+    _repack_w4a16_awq_kfirst_layout below, which already loops one expert at a
+    time to keep the temporary [K, N] unpack small.)"""
     E, N, k_half = w.shape
     K = 2 * k_half
     assert N % 8 == 0 and K % 8 == 0
 
-    b = w.to(torch.int32).view(E, N, K // 8, 4)
-    lo = b & 0xF  # k = 2j
-    hi = (b >> 4) & 0xF  # k = 2j + 1
-    wq = (
-        (
-            lo[..., 0]
-            | (lo[..., 1] << 4)
-            | (lo[..., 2] << 8)
-            | (lo[..., 3] << 12)
-            | (hi[..., 0] << 16)
-            | (hi[..., 1] << 20)
-            | (hi[..., 2] << 24)
+    wq = torch.empty(E, K // 8, N, dtype=torch.int32, device=w.device)
+    sc = torch.empty(E, N, scales.shape[1], dtype=torch.float16, device=w.device)
+    zp = (torch.empty(E, qzeros.shape[2], N // 8, dtype=torch.int32, device=w.device)
+          if qzeros is not None else None)
+    for e in range(E):
+        b = w[e].to(torch.int32).view(N, K // 8, 4)
+        lo = b & 0xF  # k = 2j
+        hi = (b >> 4) & 0xF  # k = 2j + 1
+        wq[e] = (
+            lo[..., 0] | (lo[..., 1] << 4) | (lo[..., 2] << 8) | (lo[..., 3] << 12)
+            | (hi[..., 0] << 16) | (hi[..., 1] << 20) | (hi[..., 2] << 24)
             | (hi[..., 3] << 28)
-        )
-        .permute(0, 2, 1)
-        .contiguous()
-    )
-
-    sc = scales.to(torch.float16).permute(0, 2, 1).contiguous()
-
-    if qzeros is None:
-        # Symmetric quant: no zp tensor — the kernel inlines the constant
-        # zero point 8 (uint4 midpoint) when passed an empty tensor.
-        zp = None
-    else:
-        z = qzeros.to(torch.int32)
-        zf = torch.stack([z & 0xF, (z >> 4) & 0xF], dim=2).reshape(E, N, -1)
-        zr = zf.view(E, N // 8, 8, -1)
-        zp = (
-            (
-                zr[..., 0, :]
-                | (zr[..., 1, :] << 4)
-                | (zr[..., 2, :] << 8)
-                | (zr[..., 3, :] << 12)
-                | (zr[..., 4, :] << 16)
-                | (zr[..., 5, :] << 20)
-                | (zr[..., 6, :] << 24)
-                | (zr[..., 7, :] << 28)
-            )
-            .permute(0, 2, 1)
-            .contiguous()
-        )
+        ).permute(1, 0)
+        sc[e] = scales[e].to(torch.float16).permute(1, 0)
+        if qzeros is None:
+            # Symmetric quant: no zp tensor — the kernel inlines the constant
+            # zero point 8 (uint4 midpoint) when passed an empty tensor.
+            continue
+        z = qzeros[e].to(torch.int32)
+        zf = torch.stack([z & 0xF, (z >> 4) & 0xF], dim=1).reshape(N, -1)
+        zr = zf.view(N // 8, 8, -1)
+        zp[e] = (
+            zr[..., 0, :] | (zr[..., 1, :] << 4) | (zr[..., 2, :] << 8)
+            | (zr[..., 3, :] << 12) | (zr[..., 4, :] << 16) | (zr[..., 5, :] << 20)
+            | (zr[..., 6, :] << 24) | (zr[..., 7, :] << 28)
+        ).permute(1, 0)
 
     return wq, sc, zp
 
