@@ -13,18 +13,18 @@ You will not see improvements with any other format.
 
 ## What's in it
 
-- **INT8 / INT4 KV cache** — K at 16 or 8 bit, V at 16 / 8 / 4 bit, read through the vendored gfx906
+- **INT8 / INT4 KV cache**: K at 16 or 8 bit, V at 16 / 8 / 4 bit, read through the vendored gfx906
   FlashAttention backend. `k8v4` packs a KV cell from 1024 B down to 416 B (2.46x), which is what lets
   262k context fit on these cards.
 - **Qwen 3.6 DFlash2** speculative decode.
-- **PLE CPU offload** — the quantised n-gram table lives in host memory (~32 GiB RSS, ~0.2 GiB on
+- **PLE CPU offload**: the quantised n-gram table lives in host memory (~32 GiB RSS, ~0.2 GiB on
   the card) instead of VRAM. The table is not in the checkpoint, so a separately quantised table
   directory has to be provided alongside it. The offload process is vendored from
   [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) at `160184aa` (Apache-2.0).
-- **Mooncake disaggregated serving** — prefill and decode split across ranks, KV handed over Mooncake with an
+- **Mooncake disaggregated serving**: prefill and decode split across ranks, KV handed over Mooncake with an
   L1 DRAM / L2 SSD cache. On a cache hit this cuts prompt processing heavily (measured ~14x on PCIe 3.0 versus a
   cold prefill of the same context).
-- **KV spilling to RAM and disk** — context lives well beyond VRAM. My own box runs TP2 prefill + TP2 decode
+- **KV spilling to RAM and disk**: context lives well beyond VRAM. My own box runs TP2 prefill + TP2 decode
   with 48 GB of DDR3 and an array of 7 SATA drives, for **~1.4 TB of usable context**. That figure is RAM plus
   storage, not GPU memory.
 
@@ -40,15 +40,15 @@ PCIe P2P between the cards has to work. The preflight gate is mandatory and the 
 
 ## Getting started
 
-Build one image from a clean clone — one command, no `--build-arg`:
+Build one image from a clean clone. One command, no `--build-arg`:
 
 ```bash
 docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.1.0 .
 ```
 
 The recipe is a single stage on the published base (`hermesbradgharrison/mi50-vllm:2.0.0`). Every fork
-file it installs is asserted at build time — line counts plus the marker strings for the QSA top-k
-guard, the chunked WNA16 repack, the KV sizing print and the CAR seam — so a base that would silently
+file it installs is asserted at build time: line counts plus the marker strings for the QSA top-k
+guard, the chunked WNA16 repack, the KV sizing print and the CAR seam, so a base that would silently
 ship an older copy fails the **build** instead of the boot. That failure mode is real: it shipped once
 and died with `torch.OutOfMemoryError` inside the FA gather on a 159k-token prompt.
 
@@ -61,7 +61,7 @@ To use split PP/TG serving, point your agent at [`disagg/AGENTS.md`](disagg/AGEN
 
 ## Everything added to the fork
 
-[`FORK-CHANGES.md`](FORK-CHANGES.md) lists every addition with its environment variables — and, for
+[`FORK-CHANGES.md`](FORK-CHANGES.md) lists every addition with its environment variables, and, for
 everything that is on by default, the value that turns it off. Shipped and work-in-progress are kept
 apart.
 
@@ -73,15 +73,15 @@ TP4, Qwen3.8-27B W8A8 GS128, DFlash2 NS7, 262144 ctx, temp 0, median of 5 with 2
 
 | | C1 / 1k | C8 / 8k | C16 / 32k | 128k |
 |---|---|---|---|---|
-| **Decode (tok/s, aggregate)** | 123.1 | 226.5 | 274.6 | — |
+| **Decode (tok/s, aggregate)** | 123.1 | 226.5 | 274.6 | - |
 | **Prefill (tok/s)** | 668.5 | 609.6 | 545.1 | 445.9 |
 
-Measured on **TP4 single-engine**. The disaggregated split is not characterised in these numbers — expect a
+Measured on **TP4 single-engine**. The disaggregated split is not characterised in these numbers, so expect a
 different shape, including no speculative decode on the split path.
 
 ## Example launch commands
 
-### Single engine, TP4 — W8A8 27B
+### Single engine, TP4: W8A8 27B
 
 ```bash
 docker run -d --name mi50-tp4 \
@@ -104,7 +104,7 @@ docker run -d --name mi50-tp4 \
 ```
 
 That is the whole command. The fork's kernels and the policy layer pick themselves from the
-checkpoint's quant format — there is no flag to add for dot4, the single weight layout, or the
+checkpoint's quant format, so there is no flag to add for dot4, the single weight layout, or the
 profile-time graph estimate, and [`FORK-CHANGES.md`](FORK-CHANGES.md) is where you go to turn any of
 them *off*.
 
@@ -114,10 +114,10 @@ Notes on that command:
   generates the capture sizes from `--max-num-seqs`, so keep `--max-num-seqs` at or above the largest
   batch you actually serve, or the bigger batches run without graphs.
 - Drop `--speculative-config` (and the DFlash2 model) if you are not running a drafter.
-- Drop `--enable-prefix-caching` for prefill benchmarking — a cache-enabled server will not measure prefill.
+- Drop `--enable-prefix-caching` for prefill benchmarking: a cache-enabled server will not measure prefill.
 - `KV tokens:` in the boot log is the number that matters; read it there rather than comparing to anyone else's.
 
-### Single engine, TP4 — Flash-Next W4A8 MoE, PLE table in host memory
+### Single engine, TP4: Flash-Next W4A8 MoE, PLE table in host memory
 
 This is the exact configuration booted and measured on 2026-12-03: PLE registered on all four ranks,
 **497,247 tokens** of KV (1.90x at 262k), zero faults.
@@ -165,10 +165,10 @@ docker run -d --name mi50-flashnext \
 
 Notes on that command:
 
-- `/ple` must contain `ples_int4` — the table is not in the checkpoint. Startup spends several minutes
+- `/ple` must contain `ples_int4`: the table is not in the checkpoint. Startup spends several minutes
   pre-warming it into page cache, which is why the readiness timeout is 3600 and not 600.
 - `PLE_OFFLOAD_ANON=0` is the mode to use: file-backed, so the kernel can evict table pages under
-  pressure. `1` keeps them anonymous — faster to fault in, impossible to reclaim, and it will push the
+  pressure. `1` keeps them anonymous: faster to fault in, impossible to reclaim, and it will push the
   box into swap.
 - `VLLM_MI50_CAR=1` is optional and experimental. Drop the four CAR envs and the seam falls back to
   stock custom all-reduce with no other change. See [`FORK-CHANGES.md`](FORK-CHANGES.md).
@@ -182,7 +182,7 @@ Notes on that command:
 - https://huggingface.co/curvedinf/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR
 
 **W4A8 MoE**
-- https://huggingface.co/bradharrison/Qwen3.8-Flash-Next-W4A8-INT4-PLE — **testing only.** The quant may degrade at longer context, so I don't recommend it for anything beyond testing — I'm making a new quant. The int4 PLE table is not in the checkpoint; point `VLLM_PLE_QUANT_DIR` at a separate table directory.
+- https://huggingface.co/bradharrison/Qwen3.8-Flash-Next-W4A8-INT4-PLE: **testing only.** The quant may degrade at longer context, so I don't recommend it for anything beyond testing: I'm making a new quant. The int4 PLE table is not in the checkpoint; point `VLLM_PLE_QUANT_DIR` at a separate table directory.
 
 **W4A8 dense**
 - https://huggingface.co/bradharrison/Qwen3.8-27B-W4A8-GPTQ-GS128
