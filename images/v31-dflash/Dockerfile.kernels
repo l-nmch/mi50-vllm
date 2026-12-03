@@ -1,147 +1,77 @@
-# images/v31-dflash/Dockerfile.kernels — build the gfx906 W4A8/dot4 kernels from source
-# and install the loader ONCE, to both paths.
+# syntax=docker/dockerfile:1
 #
-# Replaces the old recipe which COPYed a prebuilt w4a8_pg.so out of the build context:
-# a binary with no source of record, produced by hand on someone's box. All three now
-# compile from the fork's own sources with the flags their recipes document.
+# mi50-vllm — the release recipe. ONE stage, ONE COPY, ONE RUN.
 #
-# Build (context MUST be the repo root, so bench/ and vllm/ are visible):
-#   docker build -f images/v31-dflash/Dockerfile.kernels -t v31-dflash:<tag> .
+# Why one stage and not two: the overlay2 layer cap. `hermesbradgharrison/mi50-vllm:2.0.0`
+# already carries 121 layers out of the ~128 the mount chain allows, and EVERY COPY/RUN in
+# ANY stage adds to the chain that stage inherits — so a staging stage that copies 13 files
+# dies at its 9th COPY with "failed to prepare ... max depth exceeded" (measured 2026-12-02,
+# which is why a flattened local image had to be used instead). Copying the tree once and
+# doing all the work in a single RUN costs 2 layers, ~123 total, and builds straight from
+# the PUBLISHED base: no local flat image, no --build-arg override.
 #
-# /opt/rocm/bin/hipcc ships in the runtime image on this fork, so both stages run on the
-# same toolchain.
+# Every assert below fails the BUILD rather than the boot, because the failure mode this
+# file exists to prevent is silent: the image inherits the BASE's older copy of a file and
+# runs different code than the repository. That is not hypothetical — it shipped once and
+# died with `torch.OutOfMemoryError` inside gfx906_fa_paged.gather_paged_kv_q8 on a
+# 159k-token prompt, and it happened again on the qwen4_exp QSA files (a 2026-11-22 overlay
+# snapshot without the gfx906 top-k guard, which faults at width > 12,220).
 #
-# WHY TWO STAGES (2026-12-01)
-# This recipe used to be flat: 17 COPY/RUN layers on top of ${BASE}. overlay2 caps the diff
-# chain at 128 layers and the published base (hermesbradgharrison/mi50-vllm:2.0.0) already
-# carries 121, so a flat build died mid-recipe with
-#   failed to prepare <snapshot> as <snapshot>: max depth exceeded
-# (measured: RootFS.Layers = 121 for rc0/rc1/rc2/2.0.0; rc0 was the last generation with
-# headroom). The layers a staging stage creates are discarded with that stage, so the final
-# image grows by 2 layers (123) instead of 17 (138).
-#
-# The stage also makes the basename collision impossible. Two of the files this recipe must
-# ship have the SAME basename:
-#   vllm/models/qwen4_exp/amd/qsa.py       -> qsa.py
-#   vllm/models/qwen4_exp/amd/ops/qsa.py   -> qsa.py
-# A flat multi-source `COPY a b /stage/` would silently overwrite one with the other, and
-# the assert on the survivor's line count (1386 vs 473) is the only thing that would catch
-# it. Every file below is staged under a distinct name instead.
-#
-# Two stages alone do not clear the wall -- both stages start FROM the same 121-layer base,
-# and the cap is per-snapshot, so the staging stage hits it on its own ninth COPY. Building
-# this recipe therefore needs a shallow base: the QSA image was built with
-#   --build-arg BASE=mi50-vllm:2.0.0-flat   (2.0.0 flattened to one layer, export|import,
-#                                            config + filesystem parity verified)
-# which yields a 3-layer image. See the wiki record for the flatten procedure: the ARG
-# default below is deliberately still the published tag.
+# Update the line counts deliberately when these files change. They are the contract.
 
 ARG BASE=hermesbradgharrison/mi50-vllm:2.0.0
-
-# --- stage 1: forksrc — everything the final image needs, compiled and staged ----------
-FROM ${BASE} AS forksrc
-
-# --- kernel sources -----------------------------------------------------------
-COPY bench/w4a8_lanecol/w4a8_lanecol_lib.cu /stage/k/w4a8_lanecol_lib.cu
-COPY bench/dot4_serve/dot4_serve.cu         /stage/k/dot4_serve.cu
-COPY bench/dot4_serve/dot4_gemv.cu          /stage/k/dot4_gemv.cu
-COPY bench/w4a8_pg/dot4_w4a8_pg.cu          /stage/k/dot4_w4a8_pg.cu
-
-# --- ONE loader, single source ------------------------------------------------
-# The runtime prefers /opt/gfx906-overlays over site-packages. Keeping two copies is
-# how three different loaders (314 / 393 / 469 lines) ended up in play at once, one of
-# them pre-Mact, which silently reintroduces the write-past-out bug when paired with the
-# fixed kernel. It is installed once below and copied, so the two cannot diverge.
-COPY vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py /stage/w4a8_lanecol.py
-
-# --- fork Python sources ------------------------------------------------------
-# Staged under distinct names: see the basename note in the header.
-COPY vllm/gfx906_fa/gfx906_fa_backend.py      /stage/gfx906_fa_backend.py
-COPY vllm/gfx906_fa/gfx906_fa_paged.py        /stage/gfx906_fa_paged.py
-COPY vllm/v1/worker/gpu_worker.py             /stage/gpu_worker.py
-COPY vllm/engine/arg_utils.py                 /stage/arg_utils.py
-COPY vllm/envs.py                             /stage/envs.py
-COPY vllm/models/qwen4_exp/amd/ops/qsa.py     /stage/qwen4_exp_amd_ops_qsa.py
-COPY vllm/models/qwen4_exp/amd/qsa.py         /stage/qwen4_exp_amd_qsa.py
-COPY vllm/models/qwen4_exp/amd/indexer_qsa.py /stage/qwen4_exp_amd_indexer_qsa.py
-# --- the chunked WNA16 MoE repack (per-expert; kills the 800 MiB load transient) ---
-COPY vllm/model_executor/layers/fused_moe/oracle/int_wna16.py /stage/qwen4_exp_int_wna16.py
-
-# --- build all three ----------------------------------------------------------
-# Flags as documented by each source's own recipe (README / header comment):
-#   -O3 --offload-arch=gfx906 --shared -fPIC
-# The .cu sources are removed after compiling so they do not ride into the final image.
-RUN set -eux; \
-    mkdir -p /stage/lib; \
-    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /stage/k/w4a8_lanecol_lib.cu \
-        -o /stage/lib/w4a8_lanecol.so; \
-    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /stage/k/dot4_serve.cu /stage/k/dot4_gemv.cu \
-        -o /stage/lib/dot4_serve.so; \
-    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /stage/k/dot4_w4a8_pg.cu \
-        -o /stage/lib/w4a8_pg.so; \
-    rm -rf /stage/k; \
-    for so in w4a8_lanecol dot4_serve w4a8_pg; do \
-        test -s /stage/lib/$so.so || { echo "BUILD FAILED: $so.so missing" >&2; exit 1; }; \
-    done
-
-# --- stage 2: the shipped image — 2 layers on top of ${BASE} --------------------------
 FROM ${BASE}
 
 ARG _PKG=/usr/local/lib/python3.12/dist-packages
 
-# --- verification hooks -------------------------------------------------------
-# A boot with these on the box is the gate; see disagg/boot_gate.sh for the traffic
-# checks. The .so sizes below are what the shipped pair measured; a large deviation
-# means the source or flags moved.
-LABEL org.opencontainers.image.description="v31-dflash + gfx906 W4A8 kernels built from source (w4a8_lanecol, dot4_serve, w4a8_pg) and a single-source loader"
+LABEL org.opencontainers.image.description="v31-dflash + gfx906 W4A8 kernels built from source (w4a8_lanecol, dot4_serve, w4a8_pg), single-source loader, qwen4_exp QSA with the gfx906 top-k guard, and the per-expert WNA16 repack"
 
-COPY --from=forksrc /stage /stage
+COPY . /src
 
-# --- install + assert, one layer ----------------------------------------------
-# Every assert below is unchanged from the flat recipe; only their position moved. They
-# exist because without an explicit COPY the image silently inherits the BASE image's
-# older copies (1007 / 1638 / 2096 lines instead of the repo's 1026 / 1659 / 2109) and
-# the release runs different code than the repository. Production hid this by
-# bind-mounting the fork files over the image; the release shipped the stale ones and
-# died with
-#   torch.OutOfMemoryError: tried to allocate 262.00 MiB, GPU 0 has 0 bytes free
-#   at gfx906_fa_paged.py -> gather_paged_kv_q8
-# on a 159k-token prompt. Assert the line counts so a silent base-image fallback fails the
-# BUILD, not the boot. Update the numbers deliberately when these files change.
 RUN set -eux; \
+    mkdir -p /stage/lib; \
+    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /src/bench/w4a8_lanecol/w4a8_lanecol_lib.cu \
+        -o /stage/lib/w4a8_lanecol.so; \
+    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /src/bench/dot4_serve/dot4_serve.cu \
+        /src/bench/dot4_serve/dot4_gemv.cu -o /stage/lib/dot4_serve.so; \
+    hipcc -O3 --offload-arch=gfx906 --shared -fPIC /src/bench/w4a8_pg/dot4_w4a8_pg.cu \
+        -o /stage/lib/w4a8_pg.so; \
     for so in w4a8_lanecol dot4_serve w4a8_pg; do \
+        test -s /stage/lib/$so.so || { echo "BUILD FAILED: $so.so missing" >&2; exit 1; }; \
         install -m755 /stage/lib/$so.so /usr/local/lib/$so.so; \
-        test -s /usr/local/lib/$so.so || { echo "BUILD FAILED: $so.so missing" >&2; exit 1; }; \
         nm -D --defined-only /usr/local/lib/$so.so | head -5; \
     done; \
-    install -m644 /stage/w4a8_lanecol.py \
-        ${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py; \
+    install -m644 /src/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
+        "${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py"; \
     mkdir -p /opt/gfx906-overlays; \
-    cp ${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
+    cp "${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py" \
        /opt/gfx906-overlays/w4a8_lanecol.py; \
-    cmp ${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
+    cmp "${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py" \
         /opt/gfx906-overlays/w4a8_lanecol.py; \
     grep -c Mact /opt/gfx906-overlays/w4a8_lanecol.py; \
-    install -m644 /stage/gfx906_fa_backend.py ${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py; \
-    install -m644 /stage/gfx906_fa_paged.py   ${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py; \
-    install -m644 /stage/gpu_worker.py        ${_PKG}/vllm/v1/worker/gpu_worker.py; \
-    install -m644 /stage/arg_utils.py         ${_PKG}/vllm/engine/arg_utils.py; \
-    install -m644 /stage/envs.py              ${_PKG}/vllm/envs.py; \
-    install -m644 /stage/qwen4_exp_amd_ops_qsa.py     ${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py; \
-    install -m644 /stage/qwen4_exp_amd_qsa.py         ${_PKG}/vllm/models/qwen4_exp/amd/qsa.py; \
-    install -m644 /stage/qwen4_exp_amd_indexer_qsa.py ${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py; \
-    install -m644 /stage/qwen4_exp_int_wna16.py ${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py; \
+    install -m644 /src/vllm/gfx906_fa/gfx906_fa_backend.py "${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; \
+    install -m644 /src/vllm/gfx906_fa/gfx906_fa_paged.py   "${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py"; \
+    install -m644 /src/vllm/v1/worker/gpu_worker.py        "${_PKG}/vllm/v1/worker/gpu_worker.py"; \
+    install -m644 /src/vllm/engine/arg_utils.py            "${_PKG}/vllm/engine/arg_utils.py"; \
+    install -m644 /src/vllm/envs.py                        "${_PKG}/vllm/envs.py"; \
+    install -m644 /src/vllm/models/qwen4_exp/amd/ops/qsa.py     "${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; \
+    install -m644 /src/vllm/models/qwen4_exp/amd/qsa.py         "${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; \
+    install -m644 /src/vllm/models/qwen4_exp/amd/indexer_qsa.py "${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; \
+    install -m644 /src/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py \
+        "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
         || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; test "$(wc -l < "$p")" -eq 1728 \
         || { echo "BUILD FAILED: gfx906_fa_backend.py is $(wc -l < "$p") lines, expected 1728" >&2; exit 1; }; \
-    p="${_PKG}/vllm/v1/worker/gpu_worker.py";        test "$(wc -l < "$p")" -eq 2151 \
-        || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2151" >&2; exit 1; }; \
-    p="${_PKG}/vllm/engine/arg_utils.py";           test "$(wc -l < "$p")" -eq 3272 \
+    p="${_PKG}/vllm/v1/worker/gpu_worker.py";        test "$(wc -l < "$p")" -eq 2152 \
+        || { echo "BUILD FAILED: gpu_worker.py is $(wc -l < "$p") lines, expected 2152" >&2; exit 1; }; \
+    grep -q "free VRAM at sizing" "$p" \
+        || { echo "BUILD FAILED: gpu_worker.py has no KV sizing decomposition print - the base image's older copy won" >&2; exit 1; }; \
+    p="${_PKG}/vllm/engine/arg_utils.py";            test "$(wc -l < "$p")" -eq 3272 \
         || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3272" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; test "$(wc -l < "$p")" -eq 1386 \
         || { echo "BUILD FAILED: qwen4_exp amd/ops/qsa.py is $(wc -l < "$p") lines, expected 1386 (repo version)" >&2; exit 1; }; \
-    grep -q "_TOPK_KERNEL_MAX_WIDTH" "${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py" \
+    grep -q "_TOPK_KERNEL_MAX_WIDTH" "$p" \
         || { echo "BUILD FAILED: qsa.py has no gfx906 top-k guard - the base image's stale copy won" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; test "$(wc -l < "$p")" -eq 473 \
         || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 473" >&2; exit 1; }; \
@@ -151,7 +81,7 @@ RUN set -eux; \
         || { echo "BUILD FAILED: int_wna16.py is $(wc -l < "$p") lines, expected 2287 (chunked per-expert repack)" >&2; exit 1; }; \
     grep -Fq "dim=1).reshape(N, -1)" "$p" \
         || { echo "BUILD FAILED: int_wna16.py is NOT the chunked per-expert repack (missing dim=1 qzeros layout)" >&2; exit 1; }; \
-    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked)"; \
-    grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' ${_PKG}/vllm/envs.py \
+    grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' "${_PKG}/vllm/envs.py" \
         || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }; \
-    rm -rf /stage
+    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked"; \
+    rm -rf /src /stage
