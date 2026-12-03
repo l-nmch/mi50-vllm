@@ -59,6 +59,10 @@ RUN set -eux; \
     install -m644 /src/vllm/models/qwen4_exp/amd/indexer_qsa.py "${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; \
     install -m644 /src/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py \
         "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
+    install -m644 /src/vllm/distributed/device_communicators/cuda_communicator.py \
+        "${_PKG}/vllm/distributed/device_communicators/cuda_communicator.py"; \
+    install -m644 /src/vllm/distributed/device_communicators/vllm_car_seam.py \
+        "${_PKG}/vllm/distributed/device_communicators/vllm_car_seam.py"; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
         || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; test "$(wc -l < "$p")" -eq 1728 \
@@ -81,7 +85,15 @@ RUN set -eux; \
         || { echo "BUILD FAILED: int_wna16.py is $(wc -l < "$p") lines, expected 2287 (chunked per-expert repack)" >&2; exit 1; }; \
     grep -Fq "dim=1).reshape(N, -1)" "$p" \
         || { echo "BUILD FAILED: int_wna16.py is NOT the chunked per-expert repack (missing dim=1 qzeros layout)" >&2; exit 1; }; \
+    p="${_PKG}/vllm/distributed/device_communicators/cuda_communicator.py"; test "$(wc -l < "$p")" -eq 944 \
+        || { echo "BUILD FAILED: cuda_communicator.py is $(wc -l < "$p") lines, expected 944 (with the MI50 CAR seam)" >&2; exit 1; }; \
+    test "$(grep -c "MI50 CAR seam" "$p")" -eq 1 \
+        || { echo "BUILD FAILED: cuda_communicator.py has no MI50 CAR seam - the base older copy won and CAR would silently not exist" >&2; exit 1; }; \
+    test "$(grep -c "VLLM_MI50_CAR" "$p")" -ge 1 \
+        || { echo "BUILD FAILED: cuda_communicator.py has no VLLM_MI50_CAR gate" >&2; exit 1; }; \
+    test -s "${_PKG}/vllm/distributed/device_communicators/vllm_car_seam.py" \
+        || { echo "BUILD FAILED: vllm_car_seam.py (the seam provenance note) missing" >&2; exit 1; }; \
     grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' "${_PKG}/vllm/envs.py" \
         || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }; \
-    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked"; \
+    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked / cuda_comm 944+CAR seam"; \
     rm -rf /src /stage

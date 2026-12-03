@@ -141,14 +141,45 @@ class CudaCommunicator(DeviceCommunicatorBase):
             )
 
         if use_custom_allreduce and self.aiter_ar_comm is None and self.world_size > 1:
-            # Initialize a custom fast all-reduce implementation.
-            self.ca_comm = CustomAllreduce(
-                group=self.cpu_group,
-                device=self.device,
-                symm_mem_enabled=(
-                    self.symm_mem_comm is not None and not self.symm_mem_comm.disabled
-                ),
-            )
+            # --- MI50 CAR seam (vllm_car_seam.py) ---
+            # Prefer the purpose-built MI50 PCIe-P2P collective when it is enabled and can initialise.
+            # Everything about the default path below is preserved as the fallback.
+            self.ca_comm = None
+            try:
+                import os as _os
+                from vllm.logger import init_logger as _init_logger
+                _log = _init_logger(__name__)
+                if (
+                    _os.environ.get("VLLM_MI50_CAR", "0") == "1"
+                    and self.world_size == 4
+                    and current_platform.is_rocm()
+                ):
+                    from vllm.distributed.device_communicators.car_allreduce import (
+                        CarAllreduce,
+                    )
+                    _car = CarAllreduce(group=self.cpu_group, device=self.device)
+                    if _car.disabled:
+                        _log.warning("MI50 CAR disabled itself; using the default custom all-reduce")
+                        _car.close()
+                    else:
+                        _log.info("MI50 CAR enabled (purpose-built PCIe-P2P all-reduce)")
+                        self.ca_comm = _car
+            except Exception as _e:      # never take the model down over this
+                from vllm.logger import init_logger as _init_logger
+                _init_logger(__name__).warning(
+                    "MI50 CAR init failed (%s); using the default custom all-reduce", _e
+                )
+                self.ca_comm = None
+
+            if self.ca_comm is None:
+                # Initialize a custom fast all-reduce implementation.
+                self.ca_comm = CustomAllreduce(
+                    group=self.cpu_group,
+                    device=self.device,
+                    symm_mem_enabled=(
+                        self.symm_mem_comm is not None and not self.symm_mem_comm.disabled
+                    ),
+                )
 
         # AITER custom all-gather/reduce-scatter DP-attention dispatch/combine
         if (
@@ -333,21 +364,6 @@ class CudaCommunicator(DeviceCommunicatorBase):
         )
 
     def all_reduce(self, input_):
-        # gfx906: lowest Python layer for TP collectives. Count every call so we can tell whether the
-        # hot decode all-reduce actually reaches this method, and give the sidecar first refusal here
-        # (vnext patches the coordinator; this is the equivalent bottom-of-stack point).
-        try:
-            import os as _os
-
-            with open(f"/dev/shm/dc_ar_{_os.getpid()}.cnt", "a") as _f:
-                _f.write(f"{input_.numel()}\n")
-            if _os.getenv("VLLM_GFX906_HOST_AR", "0") == "1":
-                from vllm.distributed.device_communicators import gfx906_host_ar as _har
-
-                if _har.try_all_reduce_inplace(input_):
-                    return input_
-        except Exception:
-            pass
         fi_ar_comm = self.fi_ar_comm
         use_fi_ar = (
             fi_ar_comm is not None
