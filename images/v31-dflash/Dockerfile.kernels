@@ -64,6 +64,8 @@ COPY vllm/envs.py                             /stage/envs.py
 COPY vllm/models/qwen4_exp/amd/ops/qsa.py     /stage/qwen4_exp_amd_ops_qsa.py
 COPY vllm/models/qwen4_exp/amd/qsa.py         /stage/qwen4_exp_amd_qsa.py
 COPY vllm/models/qwen4_exp/amd/indexer_qsa.py /stage/qwen4_exp_amd_indexer_qsa.py
+# --- the chunked WNA16 MoE repack (per-expert; kills the 800 MiB load transient) ---
+COPY vllm/model_executor/layers/fused_moe/oracle/int_wna16.py /stage/qwen4_exp_int_wna16.py
 
 # --- build all three ----------------------------------------------------------
 # Flags as documented by each source's own recipe (README / header comment):
@@ -128,6 +130,7 @@ RUN set -eux; \
     install -m644 /stage/qwen4_exp_amd_ops_qsa.py     ${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py; \
     install -m644 /stage/qwen4_exp_amd_qsa.py         ${_PKG}/vllm/models/qwen4_exp/amd/qsa.py; \
     install -m644 /stage/qwen4_exp_amd_indexer_qsa.py ${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py; \
+    install -m644 /stage/qwen4_exp_int_wna16.py ${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_paged.py";   test "$(wc -l < "$p")" -eq 1026 \
         || { echo "BUILD FAILED: gfx906_fa_paged.py is $(wc -l < "$p") lines, expected 1026 (repo version)" >&2; exit 1; }; \
     p="${_PKG}/vllm/gfx906_fa/gfx906_fa_backend.py"; test "$(wc -l < "$p")" -eq 1728 \
@@ -144,7 +147,11 @@ RUN set -eux; \
         || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 473" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; test "$(wc -l < "$p")" -eq 363 \
         || { echo "BUILD FAILED: indexer_qsa.py is $(wc -l < "$p") lines, expected 363" >&2; exit 1; }; \
-    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272 / qsa 1386+guard / 473 / 363)"; \
+    p="${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; test "$(wc -l < "$p")" -eq 2287 \
+        || { echo "BUILD FAILED: int_wna16.py is $(wc -l < "$p") lines, expected 2287 (chunked per-expert repack)" >&2; exit 1; }; \
+    grep -Fq "dim=1).reshape(N, -1)" "$p" \
+        || { echo "BUILD FAILED: int_wna16.py is NOT the chunked per-expert repack (missing dim=1 qzeros layout)" >&2; exit 1; }; \
+    echo "fork python sources present and asserted (1026 / 1728 / 2151 / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked)"; \
     grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' ${_PKG}/vllm/envs.py \
         || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }; \
     rm -rf /stage
