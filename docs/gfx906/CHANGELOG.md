@@ -1,5 +1,11 @@
 # gfx906 changelog
 
+> **Note (2026-12-03).** This record predates the repo cleanup and refers to documents that never
+> lived in this repository (`DEVLOG-*.md`, `REFRIGERATOR.md`, `degradation*.md`, `_bench_gfx906.py`,
+> and the `_serve_*` scripts). Where a reference below points at something absent, the file is either
+> in git history or archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03).
+
+
 This file records roadmap items that are complete, rejected, superseded, or
 otherwise closed. Active work, deferred work, and changes that are local but
 still need upstream merging remain in the roadmap files. Dates are landing or

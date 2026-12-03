@@ -37,13 +37,13 @@ which is what lets a corpus builder pair a prompt with its generated text.
 shortlist built from these logs therefore misses those tokens and the drafter can
 never propose them. `tools/build_draft_vocab.py count` forces the tokenizer's
 added-token family by default for exactly this reason, and
-[`../../docs/gfx906/CAT1-corpus-build.md`](../../docs/gfx906/CAT1-corpus-build.md)
+the wiki — mi50-vllm/raw/repo-docs-2026-12-03/CAT1-corpus-build.md
 documents the checks. If you want the raw stream (the durable fix), capture it on
 the serving side (provider payload / SSE) rather than relying on this extension.
 
 ## Related
 
-- Corpus pipeline + lessons: [`../../docs/gfx906/CAT1-corpus-build.md`](../../docs/gfx906/CAT1-corpus-build.md)
-- Corpus spec: [`../../docs/gfx906/CAT1-draft-vocab-corpus.md`](../../docs/gfx906/CAT1-draft-vocab-corpus.md)
+- Corpus pipeline + lessons: the wiki — mi50-vllm/raw/repo-docs-2026-12-03/CAT1-corpus-build.md
+- Corpus spec: the wiki — mi50-vllm/raw/repo-docs-2026-12-03/CAT1-draft-vocab-corpus.md
 - Emitter (reads these logs): `tools/build_draft_vocab_corpus.py`
 - List validation: `tools/check_draft_vocab_list.py`

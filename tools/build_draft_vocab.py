@@ -10,7 +10,7 @@ vllm/model_executor/models/qwen3_5_mtp.py (CAT-1 port, same attribution).
 
 Phases:
   count - tokenize MODEL-GENERATED text (reasoning+response+tool_calls; see
-          docs/gfx906/CAT1-draft-vocab-corpus.md). --n is an UPPER BOUND: the
+          the wiki (mi50-vllm/raw/repo-docs-2026-12-03) / CAT1-draft-vocab-corpus.md). --n is an UPPER BOUND: the
           final list is top-N minus specials plus all_special_ids (+ --extra-ids),
           so len(ids) <= n. Any N works under TP=2/4: ParallelLMHead pads to a
           multiple of 64 before sharding, so no divisibility constraint applies.

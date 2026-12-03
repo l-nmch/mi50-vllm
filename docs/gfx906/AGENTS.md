@@ -46,7 +46,7 @@ gate** — they have repeatedly failed to transfer to serving.
 
 ## Entry shape (per experiment/session)
 
-Prefer the template in `docs/gfx906/_devlog-template.md`:
+Prefer this entry shape (the original template is archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03)):
 
 ```markdown
 # <TOPIC> — one-line claim
@@ -82,8 +82,7 @@ major ongoing theme, with the model/branch/date in the file header:
 - `DEVLOG-syv12.md` — SYV-12 fill-from-draft-buffer (+ SYV-13); parked/stripped
 - `DEVLOG-mtp-depth-matrix.md` — MTP depth on the real payload (k=2/3/4/5); k=3
   serving default
-- `DEVLOG-draft-vocab.md` — CAT-1 draft-vocabulary corpus + list (see also
-  `CAT1-corpus-build.md`)
+- `DEVLOG-draft-vocab.md` — CAT-1 draft-vocabulary corpus + list (corpus notes archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03))
 - `DEVLOG-ttft-prefill-stall.md` / `ttft-prefill-stall.md` — TTFT / prefill-stall
   campaign (incl. the B=4/120k envelope)
 - `DEVLOG-fa-splitk-accuracy.md` — the FA split-K accuracy track (M4 closure;

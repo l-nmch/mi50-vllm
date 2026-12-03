@@ -7,12 +7,14 @@ measured on a single MI50 with ROCm 7.14, torch 2.13, single request,
 
 ## Release snapshots
 
-- **[`0.30.0-final`](RELEASE-0.30.0-final.md)** (2026-09-26) — the first release on
+> Notes for both snapshots are archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03).
+
+- **`0.30.0-final`** (2026-09-26) — the first release on
   the merged upstream **0.30.0** base (31-conflict merge train): GPTQ act-order
   adopted-out, the MiniMax-M3 gfx906 re-port, and the 35B house bench at
   **60.07 t/s** on the **V1** runner (V2 also works now — `REL30-1` fixed: the
   fork's fused M=1 MoE align is V1-only, ~2 % slower on V2).
-- **[`0.29.0-final`](RELEASE-0.29.0-final.md)** (2026-09-18) — the last snapshot of
+- **`0.29.0-final`** (2026-09-18) — the last snapshot of
   the 0.29.0 line: the V2 mamba `align` fix, `SKINNY_M16` and C4 default-on, the
   0.30.0 conflict review, and the merge-prep sweep rule. The Qwen3.8-Flash-Next /
   QSA work continues on `gfx906/qsa-fn`.
@@ -129,7 +131,6 @@ survived.
 | `README.md` | this hub: changes, numbers, recipes, knobs |
 | `CHANGELOG.md` | chronological record of completed roadmap work and release merges |
 | `DEAD-ENDS.md` | one-pass index: hypothesis → gate → verdict → commit for what was tried (grep-able) |
-| `_devlog-template.md` | the `VERDICT:`/`HYPOTHESIS:`/`GATE:` devlog convention + worked example |
 | `DEVLOG-*.md` | topic-specific experiment records; see the changelog and roadmap entries for the index |
 | `DEVLOG-int8-transfer.md` | int8-transfer session log: checkpoint fp16-mass scan, P1/P2 probes, the `v_dot8_i32_i4` scoping question |
 | `int8-investigation-qwen.md` | gfx908 int8-vllm fork transfer analysis (T0–T5) + the P1/P2 probe records that gated it (source of the `INT8` rows in `DEAD-ENDS.md`) |
@@ -137,7 +138,6 @@ survived.
 | `REFRIGERATOR.md` | parked/shelved items, each with its reopen gate |
 | `running.md` | how to run/build/bench: local venv (canonical) + docker images |
 | `_bench_gfx906.py` | end-to-end pp/tg serving bench harness (BENCH_* env knobs) |
-| `_pp_bench.py` | prefill/decode split harness |
 | `latency-hiding.md`, `lds-layout.md`, `dequant-instructions.md` | measured gfx906 ISA facts (kernel-writing guide, linked from AGENTS.md) |
 
 ## What changed vs `gfx906/main`
@@ -271,7 +271,7 @@ Deep-prompt prefill for the two prime dense models at max context
 float16, capture `[1,2,3,4]`, no spec decode; KV 6 GiB (Muse,
 783,892-token pool) / 10 GiB (Qwen3.8, 323,414 — 256k max-len needs
 ≥ 8.09 GiB). Canary 38.9 t/s healthy. csrc @ `cf5ccbd685` (2026-09-13 tree `bbb087b65a`; M2 + M3
-hygiene, bit-identical). Harness: `_serve_tp2_gfx906.sh` +
+hygiene, bit-identical). Harness: the TP2 launcher (archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03)) +
 `_bench_serve_grid_gfx906.py` (`'[[32768,128],[65536,128],[112640,128]]' 2`).
 
 | model | pp | prefill t/s (s0 / s1) | TTFT (s0 / s1) | decode t/s |
@@ -345,7 +345,7 @@ k+1 = 4); k=2 for short/copy-light.
 The tables above use synthetic filler; this is the workload we actually serve.
 Qwen3.8-27B-AWQ-INT4, TP=2, `--max-model-len 131072`, tg=256, temp 0, **our own
 CAT-1 corpus** — 15.5 M tokens of pi/hermes **agentic Python coding** traffic
-(`docs/gfx906/CAT1-corpus-build.md`), 8 distinct bodies per point, prefix cache
+(corpus build notes archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03)), 8 distinct bodies per point, prefix cache
 off so every rep pays its full prefill, 2 reps per cell (boot f27e8058, mclk
 verified 1000 MHz):
 
@@ -411,7 +411,7 @@ chunk). Harness knobs: `BENCH_PP/TG/GPU_UTIL/BATCHED_TOKENS/MAXLEN/SAMPLES/
 WARMUP/EAGER/MAX_SEQS/PREFIX_CACHE/CG_MODE/CG_MAX/KV_MEM/NREQS/DTYPE/
 SPEC_CONFIG/MOE_BACKEND/ATTN_BACKEND(+_KIND)/MODEL`.
 
-Long-context TP=2 serve sweep (2026-08-29 recipe):
+Long-context TP=2 serve sweep (2026-08-29 recipe; the launcher script is archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03)):
 `_serve_tp2_gfx906.sh start <tag> <snap> <name> <max-len> <tool> <reason>`
 (`KVBYTES=10737418240` for Qwen3.8-27B @ 256k) → `wait` →
 `LC_MODEL=<name> LC_SNAP=<snap> .venv/bin/python

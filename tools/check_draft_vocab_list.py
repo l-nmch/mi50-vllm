@@ -5,7 +5,7 @@
 
 Checks, cheapest first:
   1. MUST_HAVE_TOKENS present (Qwen3.8 control/markup family — see
-     docs/gfx906/CAT1-corpus-build.md: parsed logs cannot contain these, so
+     the wiki (mi50-vllm/raw/repo-docs-2026-12-03) / CAT1-corpus-build.md: parsed logs cannot contain these, so
      they must be forced, or the drafter can never propose them).
   2. ids sorted + unique.
   3. work-dir consistency: mtp_draft_vocab_ids.pt == the JSON list; the index

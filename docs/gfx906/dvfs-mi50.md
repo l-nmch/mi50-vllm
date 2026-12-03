@@ -130,7 +130,7 @@ methods exist; status on THIS host:
 
 **Verdict (2026-09-04): the self-built CUDA-event forward-hook harness
 STAYS.** It is the only method on this host that yields per-module *GPU*
-time attribution (validated 0.4% vs wall clock, `phase_profile_results.md`).
+time attribution (validated 0.4% vs wall clock; the profile results are archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03)).
 Official methods cover a different question (which kernel family dispatches)
 and are complementary, not replacements: torch-profiler cpu-op stream =
 kernel identity; CUDA-event harness = kernel/module timing. Remove the

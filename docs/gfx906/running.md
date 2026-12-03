@@ -38,7 +38,8 @@ editable install of this repo; the compiled extensions live in-tree.
   setup:
 
   ```bash
-  cp docs/gfx906/gfx906-blocking-sync.pth .venv/lib/python3.12/site-packages/
+  # the .pth itself is archived in the wiki (mi50-vllm/raw/repo-docs-2026-12-03) — copy it from there
+  cp gfx906-blocking-sync.pth .venv/lib/python3.12/site-packages/
   ```
 
   Then export `VLLM_GFX906_HIP_LIB_PATH` (the absolute path to your ROCm

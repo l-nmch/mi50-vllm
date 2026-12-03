@@ -13,7 +13,7 @@ Only *generated* text is emitted (reasoning + response + tool_calls); prompts ar
 inputs and are not drafted. Parsed logs cannot contain the model's raw format
 markup (`<tool_call>`, `</tool_call>`, `<think>`, ...), so any list built from this
 corpus MUST force the tokenizer's control-token family - see
-check_draft_vocab_list.py (MUST_HAVE_TOKENS) and docs/gfx906/CAT1-corpus-build.md.
+check_draft_vocab_list.py (MUST_HAVE_TOKENS) and the wiki (mi50-vllm/raw/repo-docs-2026-12-03) / CAT1-corpus-build.md.
 
 Usage:
   .venv/bin/python tools/build_draft_vocab_corpus.py --out corpus.jsonl \
