@@ -917,10 +917,11 @@ class Worker(WorkerBase):
             format_gib(free_gpu_memory),
             format_gib(free_gpu_memory - unrequested_memory),
         )
-        logger.debug(profile_result)
+        logger.info(profile_result)
         logger.info_once(
-            "Available KV cache memory: %s GiB",
+            "Available KV cache memory: %s GiB (free VRAM at sizing: %s GiB)",
             format_gib(self.available_kv_cache_memory_bytes),
+            format_gib(free_gpu_memory),
         )
 
         if cudagraph_memory_estimate > 0:
