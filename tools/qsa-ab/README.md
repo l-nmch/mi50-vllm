@@ -9,7 +9,7 @@ block_topk <= 8192  -> tuned kernel
 block_topk >  8192  -> _reference_block_ranks   (correct, untuned)
 ```
 
-`mi50-vllm:rc2` / `2.0.0` (`e5fa9c963bcf`) never got that guard: `Dockerfile.base-1.31` COPYs a
+`mi50-vllm:rc2` / `2.0.0` (`e5fa9c963bcf`) never got that guard: the retired base recipe COPYed a
 2026-11-22 overlay snapshot over the installed QSA, so the port that landed 2026-11-24 is dead code
 in those images. `mi50-vllm:2.1-qsa` (`6a2ab0a217c2`) ships the tree's files and asserts them at
 build time.

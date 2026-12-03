@@ -1,8 +1,10 @@
 # Changes from stock vLLM (v0.31.0)
 
-Fork of upstream vLLM at tag `v0.31.0`, targeting gfx906 (MI50 / Vega 20). Delta vs stock:
-152 files modified, 84 paths added, 8 removed — detail in `docs/gfx906/CHANGELOG.md`.
-Image chain: `BUILD-DOCKER.md`.
+Fork of upstream vLLM at tag `v0.31.0`, targeting gfx906 (MI50 / Vega 20). Delta against that tag,
+measured 2026-12-03: **285 paths added, 156 modified, 22 removed** — detail in
+`docs/gfx906/CHANGELOG.md`.
+Image chain: see `images/v31-dflash/README.md`; the retired `v31-dflash` lineage is in the wiki
+(`disagg-release/BUILD-HISTORY`).
 
 **Reading this:** every entry marked *(on)* is active with no environment set. The line states the
 value that turns it off. Nothing here requires a flag to work; the flags exist to go back.

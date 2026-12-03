@@ -12,6 +12,6 @@ Snapshot taken from the running image `v31-dflash:1.42-mc0314` on 2026-11-13
 (sha256 `3cc41f5b4b7f…` / `be6d579ba795…`). If p2p-tools moves on, re-vendor
 from there and note the date.
 
-Build with `Dockerfile.mc0314` at the repo root (context = repo root):
-
-    docker build -f Dockerfile.mc0314 -t v31-dflash:1.42-mc0314 .
+The recipe that baked them (`Dockerfile.mc0314`, repo root) is retired and deleted — the shipped image
+is built by `images/v31-dflash/Dockerfile.kernels` on top of the published base. These two files stay
+because `disagg/compose.yml` still mounts `mooncake.json`.
