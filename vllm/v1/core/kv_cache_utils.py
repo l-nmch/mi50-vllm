@@ -2550,6 +2550,12 @@ def update_kv_cache_capacity(
         kv_cache_config.num_blocks,
         kv_cache_config.hisparse_host_num_blocks,
         _nbpr, _hbpr,
+        ",".join(f"{x:.3f}" for x in _limits),
+        min(_limits) if _limits else -1.0,
+        kv_cache_config.num_blocks * _dev_page_sum / (1 << 30),
+        " | ".join(_grp_dump),
+        num_tokens,
+    )
     vllm_config.cache_config.kv_cache_max_concurrency = max_concurrency
     max_model_len = vllm_config.model_config.max_model_len
     device_type = vllm_config.device_config.device_type
