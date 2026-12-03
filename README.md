@@ -5,7 +5,7 @@ Special thanks to [@KIntegrated](https://github.com/KIntegrated/vllm-gfx906-moby
 [@cassettesgoboom](https://github.com/cassettesgoboom/gfx906-fa-vllm),
 [@curvedinf](https://github.com/curvedinf/int8-vllm) (the int8-vllm),
 [@leapdragon](https://github.com/leapdragon/vllm-rdna2-qwen),
-[@nlzy](https://github.com/nlzy/vllm-gfx906) — and I'm sure I've missed some of you — plus everyone in the
+[@nlzy](https://github.com/nlzy/vllm-gfx906)  and I'm sure I've missed some of you, plus everyone in the
 [gfx906-discord](https://discord.gg/VSqu8gXq2) and [gfx906-hub](https://github.com/hermesbradgharrison/gfx906-hub).
 
 This fork of vLLM is optimised specifically for **GPTQ GS128 "W4" and "W8" dense models**, and for W4A8 MoE.
@@ -17,8 +17,7 @@ You will not see improvements with any other format.
   FlashAttention backend. `k8v4` packs a KV cell from 1024 B down to 416 B (2.46x), which is what lets
   262k context fit on these cards.
 - **Qwen 3.6 DFlash2** speculative decode.
-- **PLE CPU offload** — quantised PLE tables held in system RAM instead of VRAM (ported from
-  [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen)).
+ PLE CPU offload — the quantised n-gram table lives in host memory (~32 GiB RSS, ~0.2GiB on
 - **Mooncake disaggregated serving** — prefill and decode split across ranks, KV handed over Mooncake with an
   L1 DRAM / L2 SSD cache. On a cache hit this cuts prompt processing heavily (measured ~14x on PCIe 3.0 versus a
   cold prefill of the same context).
@@ -30,17 +29,17 @@ The custom kernels are for W4 / W8A8 GPTQ GS128 **only**. (W4 uses 8-bit activat
 
 ## Requirements
 
-Four MI50s (gfx906, 32 GB) is the floor — the split runs prefill on two and decode on two. Six or eight cards
-give a much better experience.
-
 PCIe P2P between the cards has to work. The preflight gate is mandatory and the boot refuses without it.
+
 
 ## Getting started
 
-Point your agent at [`disagg/AGENTS.md`](disagg/AGENTS.md) — it covers setup, boot, the verification checks that
-actually mean something, and the traps that cost real time.
+Regular serving will automatically use custom kernels if model is correct, logs will clearly state any issues you may run into while attempting to use the forks custom flags.
+
+To use split PP/TG serving, point your agent at [`disagg/AGENTS.md`](disagg/AGENTS.md)  it covers setup, boot, the verification checks that actually mean something, and the traps that cost real time.
 
 > The proxy is a stripped-down version of my development suite. You may hit issues with it.
+> (feel free to let me know)
 
 ## Everything added to the fork
 
@@ -104,7 +103,7 @@ Notes on that command:
 - https://huggingface.co/curvedinf/Qwen3.8-27B-DFlash2-GPTQ-INT8-W8A8-GS128-PTQR
 
 **W2A8 MoE**
-- https://huggingface.co/bradharrison/Qwen3.8-Flash-Next-W4A8-INT4-PLE
+- https://huggingface.co/bradharrison/Qwen3.8-Flash-Next-W4A8-INT4-PLE (note this model is broken and probably not using outside of testing.  I am in the process of creating a new one)
 
 **W4A8 dense**
 - https://huggingface.co/bradharrison/Qwen3.8-27B-W4A8-GPTQ-GS128
