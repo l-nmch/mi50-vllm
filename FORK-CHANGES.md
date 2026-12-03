@@ -62,8 +62,11 @@ docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.0.0 .
 
 ## Work in progress
 
-- **CAR** — custom all-reduce; first collective returns wrong data. `VLLM_MI50_CAR=1` aborts on this host
-- **W8A8 with CAR** — `DOT4=col` crashes the 27B at first forward
+- **CAR** — opt-in (`VLLM_MI50_CAR=1`); the shipped lib is round-21, measured 2026-11-07 to return
+  wrong data on the first collective at world=4 (later collectives ok). The seam in
+  `cuda_communicator.py` degrades to the default custom all-reduce instead of aborting — CAR never
+  takes a boot down
+- **W8A8 with CAR** — `DOT4=col` + CAR on the 27B W8A8 path crashes at first forward
 - **`turboquant_k8v4` preset** — fails at init
 - **`k8v8`** — measured slower at 8k–28k context, no-go
 - **P-KVQ** — per-layer KV precision, not built
