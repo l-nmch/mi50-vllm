@@ -75,12 +75,33 @@ switched off. The sizing print (`gpu_worker.py:921`) is unconditional — it is 
 
 ## Collectives
 
-Three separate all-reduce paths, all opt-in. `cuda_communicator.py` degrades to the default custom
-all-reduce rather than aborting, so none of them can take a boot down.
+Two opt-in all-reduce paths beside the default. `cuda_communicator.py` degrades to the default custom
+all-reduce rather than aborting, so neither can take a boot down.
 
-- `VLLM_MI50_CAR=1` — CAR (PCIe-P2P): `_LIB=/opt/car/libcar3.so`, `_SHM=/vllm_mi50_carflags<ts>`, plus `CAR_CAP_MODE`, `CAR_EAGER`.
 - `VLLM_GFX906_HOST_AR=1` — host-side all-reduce (off); `_MAXELEM` (16384), `_LIB`, `_SHM`, `_WORKER`, `_ALLOW_CAPTURE`.
 - `VLLM_GFX906_PERSISTENT_AR=1` — persistent-kernel all-reduce (off); `_LIB`, `_CAPTURE_ONLY`, `_IN_GRAPH_CAPTURE`.
+
+A third, CAR, is in its own section below: it runs, but it is not a default.
+
+## Experimental — runs, not default
+
+Work that has been proven on hardware and is still opt-in. Not finished, not abandoned: enabled by a
+flag, safe to try, and it will not surprise you by being on.
+
+**CAR — a purpose-built PCIe-P2P all-reduce for TP4.** Measured 5.18x RCCL at 1 token and ~8.5 % of a
+decode step. Enabled on all four ranks in the Flash-Next release boot of 2026-12-03 and served clean;
+still opt-in because it has not been exercised on the W8A8 27B path, where it crashes (below).
+
+- `VLLM_MI50_CAR=1` — turns CAR on (off by default).
+- `VLLM_MI50_CAR_LIB=/opt/car/libcar3.so` — the collective library.
+- `VLLM_MI50_CAR_SHM=/vllm_mi50_carflags<ts>` — the flag file; one per boot, never reused.
+- `CAR_CAP_MODE=7`, `CAR_EAGER=0` — capture mode and eager fallback.
+- Boot log prints one line per rank — `MI50 CAR enabled (purpose-built PCIe-P2P all-reduce)`. If it says
+  `disabled itself` or `init failed`, CAR is not in use; silence means the seam never loaded.
+- **Known crash:** `DOT4=col` + CAR on the 27B W8A8 path fails at first forward. Use one or the other.
+- Correctness: the round-21 library was measured 2026-11-07 returning wrong data on the first collective
+  at world=4 (later ones correct). That measurement predates the Flash-Next boot above and is why CAR is
+  not on by default.
 
 ## PLE CPU offload
 
@@ -139,8 +160,6 @@ docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.1.0 .
 
 ## Work in progress
 
-- **CAR with W8A8** — `DOT4=col` + CAR on the 27B W8A8 path crashes at first forward.
-- **CAR correctness at world=4** — round-21 lib measured 2026-11-07 returning wrong data on the first collective (later ones fine); why it stays opt-in. Enabled on all four ranks in the 2026-12-03 release boot and served clean.
 - **`turboquant_k8v4`** — fails at init.
 - **`k8v8`** — slower at 8k–28k context, no-go.
 - **P-KVQ** — per-layer KV precision, not built.
