@@ -95,5 +95,9 @@ RUN set -eux; \
         || { echo "BUILD FAILED: vllm_car_seam.py (the seam provenance note) missing" >&2; exit 1; }; \
     grep -q 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "1"' "${_PKG}/vllm/envs.py" \
         || { echo "BUILD FAILED: envs.py does not default the CUDA-graph estimate on" >&2; exit 1; }; \
-    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked / cuda_comm 944+CAR seam"; \
+    p="${_PKG}/vllm/models/qwen4_exp/amd/ple_layer.py"; test "$(wc -l < "$p")" -eq 1288 \
+        || { echo "BUILD FAILED: ple_layer.py is $(wc -l < "$p") lines, expected 1288 (the PleOffloadLayer copy inherited from the base)" >&2; exit 1; }; \
+    grep -q "class Qwen4ExpNGramEmbedding(PleOffloadLayer)" "$p" \
+        || { echo "BUILD FAILED: ple_layer.py lost its PleOffloadLayer base - PLE registration would drop to 0/4 and the engine refuses to start" >&2; exit 1; }; \
+    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked / cuda_comm 944+CAR seam / ple_layer 1288+PleOffloadLayer"; \
     rm -rf /src /stage
