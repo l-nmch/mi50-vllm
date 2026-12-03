@@ -215,6 +215,13 @@ transient. Host `rocm-smi`, the container's own `rocm-smi` and the allocator agr
 | `ALLOC_CONF` | unset | passed as `PYTORCH_CUDA_ALLOC_CONF`; `expandable_segments:True` clears the repack OOM |
 | `GMU` / `MBT` / `SEQS` | 0.90 / 1632 / 4 | launch numbers (see the history table above) |
 | `BOOT_TIMEOUT` | 1200 | seconds from `docker run` to `Application startup complete` |
+| `MODEL` / `PLE` / `CFG` / `CACHE` / `OUT` / `CHUNK` | this box's layout | path overrides — set one instead of editing a launcher |
+
+**Host paths.** The defaults are the layout these scripts were written on
+(`/srv/models/…`, `/srv/vllm-caches/…`). They are defaults, not requirements:
+every one is `${VAR:-…}`, so on another box set `MODEL`, `PLE`, `CFG` and `CACHE` and the scripts
+run unchanged. The 192.168.x addresses elsewhere in the repository are upstream vLLM's buildkite
+test subnet, not a LAN — leave them alone.
 
 `diag_boot.sh <label> [config]` wraps one arm with per-15 s sampling of host VRAM, the container's
 own VRAM view, per-process VRAM and host RAM.
