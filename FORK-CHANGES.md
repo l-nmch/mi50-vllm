@@ -31,11 +31,16 @@ Values below are what our profiles set. Where the code default differs, it is st
 **Disaggregated prefill/decode (Mooncake)** — split ranks with KV handoff, L1 DRAM / L2 SSD store, multi-connector metrics patch.
 - no env — `compose.yml` and `disagg/env/*.env`
 
-**PLE CPU offload** — ported from [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) (2026-10-30). The four reference methods are verbatim (dedented); the compat shims `ensure_envs()` / `ensure_ipc_path()` replace patching `envs.py` and `parallel_config`. Keeps quantised PLE tables in host RAM instead of VRAM.
-- `VLLM_PLE_CPU_OFFLOAD` — enables the offload path
-- `VLLM_PLE_QUANT_DIR` / `VLLM_PLE_DISK_OFFLOAD_DIR` — quantised-table and disk-offload locations
-- `VLLM_PLE_OFFLOAD_READY_TIMEOUT` — sidecar readiness wait (600 s)
-- `VLLM_PLE_IPC_PATH` — override the IPC path (the reference sets this via `ParallelConfig`; we honour the env var instead)
+**PLE CPU offload** — ported from [leapdragon/vllm-rdna2-qwen](https://github.com/leapdragon/vllm-rdna2-qwen) (2026-10-30). The four reference methods are verbatim (dedented); the compat shims `ensure_envs()` / `ensure_ipc_path()` replace patching `envs.py` and `parallel_config`. Keeps quantised PLE tables in host RAM instead of VRAM. The table is a separate artefact: the Flash-Next W4A8 int4 checkpoint carries no table of its own (~32 GiB RSS, ~0.2 GiB on the card, measured).
+- `VLLM_PLE_CPU_OFFLOAD` — enables the offload path (off)
+- `VLLM_PLE_QUANT_DIR` — quantised-table directory; required for checkpoints that ship no table (unset)
+- `VLLM_PLE_DISK_OFFLOAD_DIR` — disk-resident table variant (unset)
+- `PLE_OFFLOAD_ANON` — `0` file-backed, evictable page cache · `1` anonymous host memory, unreclaimable and unshareable (0)
+- `PLE_OFFLOAD_PREFAULT` — pre-warm every shard resident at start · `0` demand-fault (1)
+- `VLLM_PLE_OFFLOAD_READY_TIMEOUT` — sidecar readiness wait, seconds (600)
+- `VLLM_PLE_IPC_PATH` — override the IPC path; the reference sets this via `ParallelConfig`, we honour the env var instead (auto: `ipc:///tmp/vllm-ple-offload-<tag>.sock`)
+- internal gates, not user-facing — `PLE_OFFLOAD_DOORBELL`, `PLE_OFFLOAD_FUSED_CHECK`, `PLE_OFFLOAD_REQUEST_DECODER`, `PLE_OFFLOAD_GPU_FLAG`, `PLE_OFFLOAD_DRIVER_AVAILABLE`, `PLE_OFFLOAD_DEBUG_TRACE` / `_HOPS` / `_DELAY_MS`
+- mounting any `ple_layer.py` over the image replaces the `PleOffloadLayer` subclass with the tree's plain `nn.Module` and registration drops to 0/4 — mount no python files
 
 **QSA / PLE and model onboarding** — qwen4_exp, minimax m3, kimi k3, gemma, qwen3.5/dflash speculators, mamba/GDN fixes.
 - `VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH` — escape hatch
