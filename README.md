@@ -40,19 +40,20 @@ PCIe P2P between the cards has to work. The preflight gate is mandatory and the 
 
 ## Getting started
 
-Build one image from a clean clone. One command, no `--build-arg`:
+Pull it:
+
+```bash
+docker pull hermesbradgharrison/mi50-vllm:2.1.0
+```
+
+Or build it from a clean clone:
 
 ```bash
 docker build -f images/v31-dflash/Dockerfile.kernels -t mi50-vllm:2.1.0 .
 ```
 
-The recipe is a single stage on the published base (`hermesbradgharrison/mi50-vllm:2.0.0`). Every fork
-file it installs is asserted at build time: line counts plus the marker strings for the QSA top-k
-guard, the chunked WNA16 repack, the KV sizing print and the CAR seam, so a base that would silently
-ship an older copy fails the **build** instead of the boot. That failure mode is real: it shipped once
-and died with `torch.OutOfMemoryError` inside the FA gather on a 159k-token prompt.
-
-Regular serving will automatically use custom kernels if model is correct, logs will clearly state any issues you may run into while attempting to use the forks custom flags.
+Either way the custom kernels pick themselves from the checkpoint's quant format, and the boot log
+names any flag a particular model needs.
 
 To use split PP/TG serving, point your agent at [`disagg/AGENTS.md`](disagg/AGENTS.md)  it covers setup, boot, the verification checks that actually mean something, and the traps that cost real time.
 
