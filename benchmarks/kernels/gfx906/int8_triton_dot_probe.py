@@ -4,9 +4,9 @@
 """P1 — does an int8 (A8W8) tl.dot GEMM have a future on gfx906? (probe)
 
 Decides roadmap item I4 (A8W8 prefill) and the act-quant leg of
-docs/gfx906/int8-investigation-qwen.md §3.3/§3.4. Nothing here imports vLLM.
+the int8 investigation §3.3/§3.4. Nothing here imports vLLM.
 
-Background for the gate (all in docs/gfx906/): v_dot4_i32_i8 is full-rate on
+Background for the gate (all in the devlogs): v_dot4_i32_i8 is full-rate on
 gfx906 (25 877 GMAC/s measured, 4.44x fp32 FMA, 1.96x packed fp16 at
 13 210), and our Triton port claims to lower int8 tl.dot to it
 (third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp:48-53 +
@@ -509,7 +509,7 @@ def main():
         f"  => {'GO' if go else 'NO-GO'} for T3, the Triton A8W8 prefill "
         f"route (recorded 2026-08-31: NO-GO, 0.59-0.68x of hipBLAS fp16). "
         f"DEAD-ENDS.md carries it; the HIP successor (T5) is scoped "
-        f"separately in docs/gfx906/int8-investigation-qwen.md §3.3/§3.10."
+        f"separately in the int8 investigation §3.3/§3.10."
     )
     return 0
 

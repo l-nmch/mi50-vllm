@@ -401,7 +401,7 @@ class MmapShardedNGramEmbedding(nn.Module):
     #     graph-capture-time call arrived holding the poison pattern
     #     0xff80ff80ff80ff80 repeated, which killed three boots with
     #     "PLE ngram id out of range" -- see the 2026-09-23 entry in
-    #     docs/gfx906/degradation.md.
+    #     the degradation notes.
     #
     # Both are folded onto row 0 rather than rejected or clamped: rejecting them
     # refuses a boot whose inputs are fine by the time they matter (this op is a

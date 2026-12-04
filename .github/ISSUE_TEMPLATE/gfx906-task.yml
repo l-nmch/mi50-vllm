@@ -48,7 +48,7 @@ body:
   - type: checkboxes
     id: hygiene
     attributes:
-      label: Measurement hygiene (docs/gfx906/AGENTS.md)
+      label: Measurement hygiene
       options:
         - label: Identical prompts across arms (no arm label in the prompt; `prompt_sha1` asserted)
         - label: Arms interleaved (A,B,A) and mclk logged for every window

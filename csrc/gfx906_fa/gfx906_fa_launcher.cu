@@ -13,7 +13,7 @@
 //
 // Ограничения:
 //   - DKQ = DV = 64/96/128/256 (instantiated; 96 serves the ViT pad-72 and
-//     the head_dim-96 text class — see docs/gfx906/DEVLOG-fa-d96.md)
+//     the head_dim-96 text class — see the FA head-dim-96 devlog)
 //   - use_logit_softcap = false, без sinks
 //   - Causal — inline в kernel (Q_ABS_OFFSET), KV_max — per-seq cut
 //   - Direct paged: K/V читаются из paged cache через block table

@@ -14,7 +14,7 @@
 # is kept only as a rollback. Build from the upstream v3.8.0 tag with the recipe in
 # README.md ("TRITON 3.8.0"), or try AMD's ROCm-index wheel (3.7.1+git0263a6a6,
 # the line below) which carries the AMD backend + gfx906; the PyPI 3.8.0 wheel
-# segfaults on import here. Gates: docs/gfx906/RECON-triton-1.md.
+# segfaults on import here. Gates: the Triton recon notes.
 #
 # 0.29.0 merge note: upstream now pins the AMD multi-arch wheel index and
 # torch 2.12.0+rocm7.14.0 here. This fork builds against the gfx906-native

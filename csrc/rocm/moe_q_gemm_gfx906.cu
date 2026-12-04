@@ -390,7 +390,7 @@ void launch_moe_gemm_q4(
 // fp32 partials are reduced through LDS and only wave 0 runs the epilogue --
 // direct store for gemm1, packed CAS into the pre-zeroed token row for gemm2
 // (all 8 slot x-blocks share the row and would otherwise add 8x).
-// Standalone A/B at M=1 (see docs/gfx906/DEVLOG-moe-m1-sprint.md):
+// Standalone A/B at M=1 (see the MoE M=1 sprint devlog):
 // gemm1 K=2048 32.0 -> 27.1 us, gemm2 K=512 21.4 -> 10.8 us per launch.
 // ---------------------------------------------------------------------------
 
@@ -606,7 +606,7 @@ void launch_moe_gemm_q4_v2(
 // The override now applies to every BM (it was BM>=8 only), because the
 // grouped/batch-decode regime (BM=4 is what em in (32, 512] selects, i.e. B=4
 // under MTP k=3) had never been swept on the NPT axis — see the C2-BM>=2 note
-// in docs/gfx906/DEVLOG-moe-c2v.md. Unset = the historical defaults, so an
+// in the MoE C2-V devlog. Unset = the historical defaults, so an
 // unset env is bit-identical to the pre-change kernel choice.
 static int select_n_per_thread(int block_size_m) {
   static int cached = [] {
@@ -675,7 +675,7 @@ void dispatch_moe_gemm_q4(
   // tile; =1 forces v2 and re-arms the shape assert (a forced bad shape is a
   // programming error, not a fallback case). Combined TP=2 M=1 A/B
   // (Qwen3.5-35B-A3B, pp2048/tg256, graph): +2.72 % vs off; see
-  // docs/gfx906/DEVLOG-moe-c2v.md "C2 combined TP=2 M=1 A/B".
+  // the MoE C2-V devlog "C2 combined TP=2 M=1 A/B".
   if (block_size_m == 1 && output_topk > 0 && size_m == output_topk) {
     const bool v2_shape_ok =
         size_n % 256 == 0 && size_k % 256 == 0 && size_k <= 2048 &&
@@ -713,7 +713,7 @@ void dispatch_moe_gemm_q4(
   // (64 cols/block vs <1,4>'s 128) for gemm1 (output_topk == 0). Standalone
   // sweep: 25.13 vs ~26.9 us/call (N=1024, K=2048); the powered in-model A/B
   // measured +2.82 % TP=2 M=1 / neutral TP=1 M=1 (see
-  // docs/gfx906/DEVLOG-moe-c2v.md "C2 combined TP=2 M=1 A/B"). Default-on is
+  // the MoE C2-V devlog "C2 combined TP=2 M=1 A/B"). Default-on is
   // safe: the gate below is M=1-only (inert at N>=2 / prefill) and gemm2
   // keeps <1,4> (or the MOE_M1 v2 tile when that flag is on), so the two
   // flags never touch the same kernel. Set VLLM_GFX906_MOE_NPT=4 to force

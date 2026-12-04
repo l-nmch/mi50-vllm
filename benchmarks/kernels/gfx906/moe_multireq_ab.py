@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright Kevin Read <me@kevin-read.com>
 """Multi-request decode A/B bench (originally C2-V (v2) on the 35B MoE,
-docs/gfx906/moe-decode-roadmap.md; reused for the W4 skinny-M A/B on the
-27B/35B FA layers, docs/gfx906/DEVLOG-fp16-skinny.md).
+the MoE decode roadmap; reused for the W4 skinny-M A/B on the
+27B/35B FA layers, the fp16 skinny-M devlog).
 
 N concurrent prompts (C2V_PP tokens each) decoding C2V_TG tokens, one
 engine per process; the driver alternates flag off/on engines to cancel

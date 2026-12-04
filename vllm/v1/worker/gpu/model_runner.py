@@ -193,7 +193,7 @@ logger = init_logger(__name__)
 # Off by default (GFX906_GC_FREEZE=1 enables, unset leaves upstream byte-identical).
 #   GFX906_GC_THAW=1  restore upstream's unfreeze()+collect() exit (fatal 5/5 there)
 #   GFX906_GC_DUMP=1  re-arm faulthandler inside the region (tvm_ffi replaces it)
-# Mechanism, measurements and the open root cause: docs/gfx906/DEVLOG-spec-decode.md
+# Mechanism, measurements and the open root cause: the spec-decode devlog
 # (2026-09-23, "V2 runner boot under MTP + graphs").
 _GC_FREEZE_ENV = "GFX906_GC_FREEZE"
 _GC_THAW_ENV = "GFX906_GC_THAW"
@@ -888,7 +888,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             # Default keeps upstream behaviour (the drafter inherits the target's
             # mode). Measured both ways: +6 % for enabling on Qwen4Exp (tester, PR
             # #2), neutral on real payloads for Qwen3.8-27B dense MTP k=3
-            # (docs/gfx906/DEVLOG-spec-decode.md), so it stays a knob.
+            # (the spec-decode devlog), so it stays a knob.
             self.speculator.init_cudagraph_manager(
                 cudagraph_mode
                 if os.environ.get("GFX906_DRAFTER_GRAPHS", "1") != "0"

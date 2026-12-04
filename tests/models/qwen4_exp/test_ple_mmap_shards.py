@@ -218,7 +218,7 @@ def test_out_of_range_ids_are_folded_onto_row_zero(emb):
     Folding rather than raising is the second half of the lesson. The first
     version of this check raised, and `0xff80ff80ff80ff80` arriving during
     CUDA-graph capture on 2026-09-23 killed three boots -- see the same date's
-    entry in docs/gfx906/degradation.md."""
+    entry in the degradation notes."""
     table_rows = NUM_SHARDS * CAPACITY
     for bad in (table_rows, -2, 2 * table_rows):
         out = emb(torch.tensor([bad]))
@@ -284,7 +284,7 @@ def test_drafter_padding_sentinel_is_folded_out_rather_than_rejected(emb):
     did exactly that and killed two boots on 2026-09-23 with
     `PLE ngram id out of range: ids span [-1, -1] but the table holds
     320001536 rows (128 shards x 2500012)`; see the same date's entry in
-    docs/gfx906/degradation.md.
+    the degradation notes.
 
     The other direction is the more important assertion: folding the sentinel
     out must happen *before* the range check, not instead of it. A blanket

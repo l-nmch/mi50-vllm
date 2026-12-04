@@ -74,7 +74,7 @@ def _use_fused_align_m1(
     One 128-thread CTA replaces the two-kernel generic chain
     (moe_align_block_size_kernel + count_and_sort_expert_tokens); outputs
     are bit-equal to it for each (E, topk) in _ALIGN_M1_SHAPES at
-    block_size=1 (see docs/gfx906/DEVLOG-moe-c1-routing-fusion.md and
+    block_size=1 (see the MoE C1 routing devlog and
     DEVLOG-nemotron-h.md NH-5). Serving A/B (Qwen3.5-35B): +1.18% to
     +1.73% MoE decode t/s (207-301 us/step), so it is the default;
     VLLM_GFX906_ALIGN_M1=0 to opt out. V1 only -- see the REL30-1 note in the
@@ -128,7 +128,7 @@ def _block_size_m_for(M: int, topk: int) -> int:
     their choice, so the knob is inert by default and the A/B isolates one tile. The 2026-09-16 isolated sweep measured the
     shipped mid bucket (BM=4) as the worst of the three at every production em — see
     benchmarks/kernels/gfx906/bench_moe_bm_sweep.py and the C2-BM>=2 note in
-    docs/gfx906/DEVLOG-moe-c2v.md. A serving A/B is the gate for changing the default.
+    the MoE C2-V devlog. A serving A/B is the gate for changing the default.
     """
     em = M * topk
     if em <= 32:

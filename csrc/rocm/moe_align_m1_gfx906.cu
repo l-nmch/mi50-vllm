@@ -4,9 +4,9 @@
 // M=1 fused moe_align_block_size + count_and_sort kernel for gfx906
 // (Vega 20). Serves exactly two (E, topk) pairs:
 //   (256, 8) — Qwen3.5-35B (C1 stage 1, see
-//              docs/gfx906/DEVLOG-moe-c1-routing-fusion.md)
+//              the MoE C1 routing devlog)
 //   (128, 6) — Nemotron-3.5-Lightning-30B (NH-5, same C1-stage-1
-//              design extended; see docs/gfx906/DEVLOG-nemotron-h.md)
+//              design extended; see the Nemotron-H devlog)
 //
 // The generic moe_align_block_size binding launches TWO kernels for
 // these shapes (moe_align_block_size_kernel<<<2, 1024>>> for counting +

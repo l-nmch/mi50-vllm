@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright Kevin Read <me@kevin-read.com>
 """C2-BM>=2: grouped/batch-decode MoE GEMM tile sweep (gfx906 W4A16).
 
-The C2 sweep (docs/gfx906/DEVLOG-moe-c2v.md) covered the M=1 tiles only; the
+The C2 sweep (the MoE C2-V devlog) covered the M=1 tiles only; the
 BM>=2 grouped path — what `em = M*topk in (32, 512]` selects, i.e. B=4 under
 MTP k=3 — was never swept on its axes. This bench drives the production op
 (`moe_gptq_gemm_gfx906`, dispatcher-faithful) at the production shapes

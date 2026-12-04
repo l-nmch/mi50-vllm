@@ -1,6 +1,6 @@
 """QSA-FN-4 gate: the tiled indexer route, selection + speed.
 
-Record: docs/gfx906/DEVLOG-qwen38-flash-qsa.md (4); run from the repo root.
+Record: the Qwen3.8-Flash QSA devlog (4); run from the repo root.
 
 Three arms on one shape (uniform mapping, identical inputs):
   tiled      -- public op ``qsa_mqa_paged`` with a uniform mapping (dispatch

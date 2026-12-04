@@ -4,7 +4,7 @@
 
 gfx906 (CDNA1) has no native bfloat16 and the gfx906 kernel stack is
 fp16-only, so "auto" must fall back to float16 for bf16 checkpoints
-there (see docs/gfx906/DEVLOG-qwen38.md).
+there (see the Qwen3.8 devlog).
 """
 
 from unittest import mock

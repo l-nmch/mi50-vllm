@@ -1607,13 +1607,13 @@ endif()
 
 #
 # gfx906: LLVM max-ilp scheduler strategy for the W4/FA/skinny kernel
-# sources. Measured (docs/gfx906-benchmarks/DEVLOG-moe-opt.md, 2026-08-17):
+# sources. Measured (the MoE optimisation devlog, 2026-08-17):
 # gptq_gemm -15..-26%, FA decode +2..5%, dense serving +7.7% (25.52 vs
 # 23.70 t/s). The MoE routed-expert kernel (moe_q_gemm_gfx906) regresses at
 # decode shapes (serving -2.2%), so the flag is applied per source file,
 # not via CMAKE_HIP_FLAGS. Set VLLM_NO_MAX_ILP=1 to disable.
 #
-# q_gemm split (docs/gfx906/DEVLOG-spec-decode.md, 2026-08-24): the flag
+# q_gemm split (the spec-decode devlog, 2026-08-24): the flag
 # helps q_gemm M=1 (+19..24%) but REGRESSES M>=2 (-14..-23%) -- the
 # spec-decode shapes. So the flag moves off q_gemm.hip onto
 # q_gemm_m1_maxilp.hip, which carries only the renamed M=1 4-bit kernel;

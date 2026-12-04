@@ -5,7 +5,7 @@
 
 Launch-regime evidence for the FA-D96 session (the serving gate is the
 image-prompt TTFT A/B on the dense 27B VL checkpoint; see
-docs/gfx906/DEVLOG-fa-d96.md). Dispatcher-faithful: both arms call the
+the FA head-dim-96 devlog). Dispatcher-faithful: both arms call the
 production adapter (`forward_vit`) or the production launcher entry
 (`gfx906_fa.forward`) with the *padded* tensors each build would pass —
 the old arm is the pre-FA-D96 behaviour (72/96 -> 128), the new arm is

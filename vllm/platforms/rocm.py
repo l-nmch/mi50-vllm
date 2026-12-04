@@ -575,7 +575,7 @@ def _guard_gfx906_fa_fallback(
         f"{attn_selector_config.attn_type}, but the custom gfx906 FA is unavailable "
         f"({'; '.join(custom_reasons)}). Expect a large per-step slowdown (the "
         "fallback may also be unable to use CUDA graphs), and note that gfx906 FA "
-        "tuning does not apply to it. See docs/gfx906/DEVLOG-fa-coverage.md." + hint
+        "tuning does not apply to it. See the FA coverage devlog." + hint
     )
     if os.environ.get("VLLM_GFX906_FA_STRICT", "0") == "1":
         raise RuntimeError(message)
@@ -600,7 +600,7 @@ def _guard_gfx906_forced_backend(selected_backend, attn_selector_config) -> None
         f"for {attn_selector_config.attn_type} instead of the custom gfx906 FA "
         "(either --attention-backend or the model's own config). Expect a large "
         "per-step slowdown, and note that gfx906 FA tuning does not apply to it. "
-        "See docs/gfx906/DEVLOG-fa-coverage.md."
+        "See the FA coverage devlog."
     )
     if os.environ.get("VLLM_GFX906_FA_STRICT", "0") == "1":
         raise RuntimeError(message)
@@ -1045,7 +1045,7 @@ class RocmPlatform(Platform):
                     "gfx906 CUSTOM ViT attention UNAVAILABLE (%s); falling back to "
                     "the upstream ViT backend. VIT-1's image-prompt win (-11.5 %% "
                     "TTFT at 1024x1024) and its fresh-boot saving do NOT apply to "
-                    "this model. See docs/gfx906/DEVLOG-vit1.md.",
+                    "this model. See the ViT work devlog.",
                     reason,
                 )
             elif not vit_enabled():

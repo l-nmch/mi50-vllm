@@ -88,7 +88,7 @@ the fault. The script's `trap` removes it on every exit path.
 
 | knob | tried | why it changed |
 |---|---|---|
-| `--gpu-memory-utilization` | 0.93 → **0.90** | 0.93 is what `flashnext_min_137.sh` used; 0.90 is the runbook value (`boot_flashnext.sh` `UTIL`) and the documented "lower it if init OOMs" setting in `docs/gfx906/_serve_qsa_flash_gfx906.sh` (the inductor prefill buffer wants headroom) |
+| `--gpu-memory-utilization` | 0.93 → **0.90** | 0.93 is what `flashnext_min_137.sh` used; 0.90 is the runbook value (`boot_flashnext.sh` `UTIL`) and the documented "lower it if init OOMs" setting in the archived `_serve_qsa_flash_gfx906.sh` launcher (the inductor prefill buffer wants headroom) |
 | `--max-num-batched-tokens` | 1600 → 512 → **1632** | 1600 was `flashnext_min_137.sh`'s; 512 was my attempt to shrink the per-layer QSA buffer (300 MiB → 96 MiB, freeing 2.39 GiB/card) and it changed nothing; 1632 is the runbook value (`boot_flashnext.sh` `BATCH`) |
 
 Both are the runbook's numbers, not tuned to a failure.

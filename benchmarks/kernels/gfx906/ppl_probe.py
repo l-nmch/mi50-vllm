@@ -5,7 +5,7 @@ after /tmp wipe; the original /tmp/bench/ppl_probe.py prompt set was lost,
 so absolute values are NOT comparable to the 6.6895-era numbers — the
 A/B on a fixed build pair is the gate).
 
-Protocol (per docs/gfx906/DEVLOG-moe-opt.md F3): prefill prompt logprobs
+Protocol (per the MoE optimisation devlog F3): prefill prompt logprobs
 with k=20 top-k, actual-token lookup, residual-mass fallback when the
 token misses top-k, PPL = exp(-sum(logprob)/n_tokens).
 

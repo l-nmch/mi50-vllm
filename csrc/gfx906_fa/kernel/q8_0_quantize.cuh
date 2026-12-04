@@ -72,7 +72,7 @@ static __device__ __forceinline__ void quantize_block_q8_0_halfwarp(
     y[2 + lane_in_block] = (uint8_t)(int8_t)qi;
 }
 
-// Planar-layout variant of the Q8_0 row (docs/gfx906/plan_fa_part_A.md):
+// Planar-layout variant of the Q8_0 row (the FA Part A plan):
 // the row is [quants plane: 32 int8 per block, contiguous] followed by a
 // [scale plane: one fp16 per block]. Same bytes per row as the interleaved
 // block_q8_0 layout ((D/32)*34); numerics are bit-identical to

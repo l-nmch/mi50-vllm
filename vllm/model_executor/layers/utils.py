@@ -265,7 +265,7 @@ def _llmm1_tiny_m(weight: torch.Tensor, x_view: torch.Tensor) -> torch.Tensor | 
     (RPT=1): the LLMM1 route zero-pads the *constant* weight to [4, K]
     every call (a fill + copy per layer per step); GEMV RPT=1 is 4.7x
     faster in isolation and bit-equal at N=1, K=2048 (measured, see
-    docs/gfx906/DEVLOG-moe-opt.md).
+    the MoE optimisation devlog).
     """
     if weight.dtype not in (torch.float16, torch.bfloat16) or x_view.dtype not in (
         torch.float16,

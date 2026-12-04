@@ -12,7 +12,7 @@
 //   gfx906_fa_forward(q, k_q8, v_fp16, scale) -> out
 //     q:      fp32  [B, Hq, Sq, D]    (contiguous)
 //     k_q8:   uint8 [B, Hkv, Skv, D*34/32] — pre-quantized q8_0 flat bytes
-//              (planar row — docs/gfx906/plan_fa_part_A.md)
+//              (planar row — the FA Part A plan)
 //     v_fp16: fp16  [B, Hkv, Skv, D]  (contiguous)
 //     out:    fp32  [B, Sq, Hq, D]    (native BSHD — the kernel's store
 //                                       layout; no transpose copy)

@@ -373,7 +373,7 @@ __global__ void __launch_bounds__(KCHUNK / 8)
 // Runtime-M variant (kept for M=4): the M-templated kernel above is faster
 // for M=1..3 (static register arrays), but measured ~1.6x slower at M=4 on
 // MI50 (507 -> 311 GB/s on the 248320x5120 LM head; cause unattributed -
-// see docs/gfx906/DEVLOG-spec-decode.md). The launcher dispatches M=4 here.
+// see the spec-decode devlog). The launcher dispatches M=4 here.
 
 template <int RPT, int KCHUNK>
 __global__ void __launch_bounds__(KCHUNK / 8)

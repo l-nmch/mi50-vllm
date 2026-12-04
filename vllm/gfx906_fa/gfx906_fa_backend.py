@@ -140,7 +140,7 @@ def _pad_head_dim(head_size: int) -> int | None:
 
     96 is in the pad map since the FA-D96 gate (2026-09-16, default on): an exact 96 is
     served natively and 72/80 pad onto 96 instead of 128. ``GFX906_FA_PAD96=0`` restores
-    the (64, 128, 256) map. See docs/gfx906/DEVLOG-fa-d96.md.
+    the (64, 128, 256) map. See the FA head-dim-96 devlog.
     """
     dims = _INSTANTIATED_HEAD_DIMS if _pad96_enabled() else _FALLBACK_HEAD_DIMS
     for head_dim in dims:
@@ -204,7 +204,7 @@ def _resolve_legacy_mode() -> bool:
     acceptance unchanged — hence the default. LEGACY=1 stays as the validated
     rollback: it is ~6 % faster for B=1 greedy decode, the one regime it wins.
     ``GFX906_FA_LEGACY_ALLOW_UNVERIFIED`` is obsolete and ignored.
-    See docs/gfx906/DEVLOG-fa-legacy0-b1-decode.md (ROADMAP KVLAYOUT-1).
+    See the FA LEGACY0 B=1 devlog (ROADMAP KVLAYOUT-1).
     """
     return _os.environ.get("GFX906_FA_LEGACY", "0") == "1"
 

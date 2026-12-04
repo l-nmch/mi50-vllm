@@ -7,7 +7,7 @@ strategy (see the max-ilp block in CMakeLists.txt).
 
 Why a separate translation unit: the per-file `-amdgpu-sched-strategy=
 max-ilp` flag applies to every kernel instantiation in q_gemm.cu, but
-measured (docs/gfx906/DEVLOG-spec-decode.md, 2026-08-24, ROCm
+measured (the spec-decode devlog, 2026-08-24, ROCm
 7.14.60850) the flag helps the M=1 q_gemm (+19..24%) while it
 REGRESSES the M=2..4 shapes used by spec-decode steps (-14..-23%).
 So M=1 takes this max-ilp kernel and M>=2 keeps the unflagged kernel

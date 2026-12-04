@@ -90,7 +90,7 @@ def _grouped_topk_single_group(
     degenerates to a single topk over the biased scores. Biased scores
     select, pre-bias scores weight, and the renormalize/scale/cast tail
     is byte-identical to the generic chain, so the outputs are
-    bit-equal to it. See docs/gfx906/DEVLOG-nemotron-h.md (NH-5).
+    bit-equal to it. See the Nemotron-H devlog (NH-5).
     """
     if scoring_func == "softmax":
         scores = torch.softmax(gating_output, dim=-1)
@@ -151,7 +151,7 @@ def grouped_topk(
             routed_scaling_factor=routed_scaling_factor,
         )
 
-    # NH-5 (docs/gfx906/DEVLOG-nemotron-h.md): the single-group
+    # NH-5 (the Nemotron-H devlog): the single-group
     # degenerate case (n_group == 1, topk_group == 1, e.g. Nemotron-H)
     # reduces to one topk over the biased scores; the generic chain's
     # two group topk calls and the group mask are provable no-ops there.

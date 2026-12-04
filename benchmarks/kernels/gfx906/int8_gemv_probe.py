@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright Kevin Read <me@kevin-read.com>
 """P2 — int8-weight M=1 GEMV at our fp16 weight mass (probe).
 
-Decides roadmap item I1 of docs/gfx906/int8-investigation-qwen.md §3.1: our
+Decides roadmap item I1 of the int8 investigation §3.1: our
 Qwen checkpoints ship a large slice of their per-decode-step weight traffic
 in fp16 (lm_head, FA q/k/v, GDN in_proj_qkv/z/out, shared expert, layer 0 —
 ~5.72 GB/step dense, ~3.8 GB/step MoE), those GEMVs are measured at 98-101 %
@@ -464,7 +464,7 @@ def main():
     if go:
         _log("  Next step is NOT a kernel: run the same comparison inside the")
         _log("  serving graph (the transfer rule in AGENTS.md), and gate on")
-        _log("  PPL + a KLD probe (docs/gfx906/int8-investigation-qwen.md §3.8).")
+        _log("  PPL + a KLD probe (the int8 investigation §3.8).")
     return 0
 
 

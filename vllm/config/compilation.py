@@ -1511,7 +1511,7 @@ class CompilationConfig:
             # filter sizes < q, so this only adds small PIECEWISE graphs.
             # Without it, no-draft spec steps (1 token) pad up to the
             # size-q graph and pay the M=q GEMM cost (~13 ms/step on the
-            # 27B agentic mix; docs/gfx906/DEVLOG-spec-decode.md).
+            # 27B agentic mix; the spec-decode devlog).
             # VLLM_GFX906_SPEC_CG_SMALL=0 restores upstream behavior.
             if (
                 os.environ.get("VLLM_GFX906_SPEC_CG_SMALL", "1") != "0"

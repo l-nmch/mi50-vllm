@@ -61,7 +61,7 @@ def main() -> None:
     if not getattr(tok, "chat_template", None):
         raise SystemExit(
             "this tokenizer has no chat template — for raw-text-tolerant models use "
-            "docs/gfx906/_bench_gfx906.py (speed) or benchmarks/kernels/gfx906/"
+            "the serving bench harness (speed) or benchmarks/kernels/gfx906/"
             "ppl_probe.py (numerics) instead"
         )
 

@@ -197,7 +197,7 @@ static __device__ __forceinline__ void flash_attn_tile_q8_q8_load_tile(
     ggml_cuda_unroll<7>{}(load);
 }
 
-// Planar Q8 K-tile load (docs/gfx906/plan_fa_part_A.md). K_q8_row0 is a
+// Planar Q8 K-tile load (the FA Part A plan). K_q8_row0 is a
 // byte pointer to the tile's first row start; k_col_block0 is the tile's
 // global column-block offset (blocks of 32). Per row:
 //   [quants: stride_K_q8*32 bytes] [scale: stride_K_q8 fp16]

@@ -901,7 +901,7 @@ def test_resolve_cudagraph_mode_gfx906_spec_cg_small_restores_sizes(monkeypatch)
     # gfx906 spec decode: the spec-decode rounding drops capture sizes
     # 1..q-1, so no-draft (1-token) spec steps would replay the size-q
     # graph at M=q GEMM cost. The gfx906 cg-small fix re-adds them
-    # (small PIECEWISE graphs only). See docs/gfx906/DEVLOG-spec-decode.md
+    # (small PIECEWISE graphs only). See the spec-decode devlog
     # (L5): serving A/B ngram3 0.945x -> 1.09x.
     from vllm.platforms import current_platform
 

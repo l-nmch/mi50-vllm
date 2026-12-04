@@ -2881,7 +2881,7 @@ def test_m3_window_boundary_amplified_v(d, hq, hkv, L, W):
         f"amplified boundary key not discriminating (err {bad_err})"
 
 
-# Part A layout pins (docs/gfx906/plan_fa_part_A.md): the Q8 K row is
+# Part A layout pins (the FA Part A plan): the Q8 K row is
 # PLANAR — [quants D bytes | scale (D/32) fp16] — in every buffer the FA
 # kernels read (the LEGACY=0 alias, the gather tile, the prefill
 # dense-quant output). These pins are byte-level: the forward tests assert
@@ -3848,7 +3848,7 @@ def test_head_dim_96_instantiated_gather_and_paged_vs_fp32_ref():
 # same batch served as causal must differ where the two masks disagree).
 # Stage 1: the symmetric +/-window of the reference is not implemented yet, so
 # the non-causal mask is the superset (full [0, seq_len)); see
-# docs/gfx906/DEVLOG-fa-noncausal.md.
+# the FA non-causal devlog.
 # ---------------------------------------------------------------------------
 
 def test_non_causal_batch_is_bidirectional_vs_torch_ref():

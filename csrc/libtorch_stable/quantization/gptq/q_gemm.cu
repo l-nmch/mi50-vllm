@@ -679,7 +679,7 @@ void gemm_half_q_half_cuda_part(const half* a, const uint32_t* b_q_weight,
   // M>=2 shapes regressed under max-ilp and keep the unflagged kernel.
   // Runtime arch guard (this file and the twin TU are ROCm-only, and the
   // flag is applied to the twin only for gfx906 builds).
-  // See docs/gfx906/DEVLOG-spec-decode.md.
+  // See the spec-decode devlog.
   {
     // Runtime arch guard via the CUDA runtime API (stable-ABI builds
     // cannot use at::cuda::getCurrentDeviceProperties).
