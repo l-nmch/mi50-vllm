@@ -1,0 +1,69 @@
+--- a/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py
++++ b/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ # SPDX-FileCopyrightText: Copyright Kevin Read <me@kevin-read.com>
++import os
+ import sys
+ from dataclasses import dataclass
+ from enum import Enum
+@@ -117,7 +118,25 @@
+     """Symmetric W4A16 with no stored zero points (compressed-tensors
+     pack-quantized): dequant is (q - 8) * scale; the gfx906 kernel inlines
+     the constant zero point 8 when the zp tensor is empty."""
+-    return isinstance(quant_config, QuantizationArgs) and quant_config.symmetric
++    if isinstance(quant_config, QuantizationArgs):
++        return quant_config.symmetric
++    return _is_gptq_sym_moe(quant_config)
++
++
++def _is_gptq_sym_moe(quant_config) -> bool:
++    """Opt-in (VLLM_GFX906_GPTQ_MOE=1): a symmetric GPTQ checkpoint reaches the oracle
++    as a MoeWNA16Config without zero points. Its weights are the MoeWNA16 N-first uint8
++    layout, which _repack_w4a16_wna16_layout handles with zp=None (the kernel inlines
++    the constant 8). Off by default: its output has not been validated against Triton.
++    """
++    from vllm.model_executor.layers.quantization.moe_wna16 import MoeWNA16Config
++
++    return (
++        os.environ.get("VLLM_GFX906_GPTQ_MOE", "0") == "1"
++        and isinstance(quant_config, MoeWNA16Config)
++        and quant_config.linear_quant_method == "gptq"
++        and not quant_config.has_zp
++    )
+ 
+ 
+ def _gidx_actorder_reason(
+@@ -156,6 +175,21 @@
+     """
+     if not _is_symmetric_no_zp(quant_config):
+         return None
++    # MoeWNA16Config (GPTQ sym) has weight_bits/group_size, not the
++    # compressed-tensors QuantizationArgs fields read below.
++    if not isinstance(quant_config, QuantizationArgs):
++        if quant_config.weight_bits != 4:
++            return (
++                f"symmetric no-zp MoE requires 4-bit weights "
++                f"(got {quant_config.weight_bits}-bit)"
++            )
++        group_size = quant_config.group_size
++        if group_size is None or group_size <= 0 or group_size % 32 != 0:
++            return (
++                "symmetric no-zp MoE requires a positive group size that is a "
++                f"multiple of 32 (got {group_size})"
++            )
++        return None
+     if quant_config.num_bits != 4:
+         return (
+             f"symmetric no-zp MoE requires 4-bit weights "
+@@ -1791,7 +1825,8 @@
+     assert N % 8 == 0 and K % 8 == 0
+ 
+     wq = torch.empty(E, K // 8, N, dtype=torch.int32, device=w.device)
+-    sc = torch.empty(E, N, scales.shape[1], dtype=torch.float16, device=w.device)
++    # scales are [E, N, G] in and [E, G, N] out (docstring contract).
++    sc = torch.empty(E, scales.shape[2], N, dtype=torch.float16, device=w.device)
+     zp = (torch.empty(E, qzeros.shape[2], N // 8, dtype=torch.int32, device=w.device)
+           if qzeros is not None else None)
+     for e in range(E):
