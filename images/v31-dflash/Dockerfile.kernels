@@ -57,6 +57,12 @@ RUN set -eux; \
     install -m644 /src/vllm/models/qwen4_exp/amd/ops/qsa.py     "${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; \
     install -m644 /src/vllm/models/qwen4_exp/amd/qsa.py         "${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; \
     install -m644 /src/vllm/models/qwen4_exp/amd/indexer_qsa.py "${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; \
+    install -m644 /src/vllm/parser/qwen4.py "${_PKG}/vllm/parser/qwen4.py"; \
+    install -m644 /src/vllm/parser/engine/registered_adapters.py "${_PKG}/vllm/parser/engine/registered_adapters.py"; \
+    install -m644 /src/vllm/tool_parsers/qwen4_engine_tool_parser.py "${_PKG}/vllm/tool_parsers/qwen4_engine_tool_parser.py"; \
+    install -m644 /src/vllm/tool_parsers/__init__.py "${_PKG}/vllm/tool_parsers/__init__.py"; \
+    install -m644 /src/vllm/reasoning/qwen4_engine_reasoning_parser.py "${_PKG}/vllm/reasoning/qwen4_engine_reasoning_parser.py"; \
+    install -m644 /src/vllm/reasoning/__init__.py "${_PKG}/vllm/reasoning/__init__.py"; \
     install -m644 /src/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py \
         "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
     install -m644 /src/vllm/distributed/device_communicators/cuda_communicator.py \
