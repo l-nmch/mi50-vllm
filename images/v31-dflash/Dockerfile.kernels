@@ -41,6 +41,19 @@ RUN set -eux; \
         install -m755 /stage/lib/$so.so /usr/local/lib/$so.so; \
         nm -D --defined-only /usr/local/lib/$so.so | head -5; \
     done; \
+    torch="$(python3 -c 'import torch,os;print(os.path.dirname(torch.__file__))')"; \
+    abi="$(python3 -c 'import torch;print(int(torch.compiled_with_cxx11_abi()))')"; \
+    python3 /src/cmake/hipify.py -p /src/csrc -o /stage/hip /src/csrc/rocm/moe_q_gemm_gfx906.cu \
+        /src/csrc/rocm/moe_q_gemm_gfx906_override.cpp > /stage/hipified.txt; \
+    hipcc -O3 --offload-arch=gfx906 -std=c++20 --shared -fPIC -DUSE_ROCM -D_GLIBCXX_USE_CXX11_ABI="$abi" \
+        -Dvllm=vllm_moe_override -Dmoe_gptq_gemm_gfx906=moe_gptq_gemm_gfx906_override \
+        -Dtake_moe_m1_dispatch_path=take_moe_m1_dispatch_path_override \
+        -I"$torch/include" -I"$torch/include/torch/csrc/api/include" -I/opt/rocm/include \
+        -x hip $(tail -n 2 /stage/hipified.txt) -o /stage/lib/gfx906_moe_override.so \
+        -L"$torch/lib" -ltorch -ltorch_hip -ltorch_cpu -lc10 -lc10_hip; \
+    install -m755 /stage/lib/gfx906_moe_override.so /usr/local/lib/gfx906_moe_override.so; \
+    install -m644 /src/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py \
+        "${_PKG}/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py"; \
     install -m644 /src/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py \
         "${_PKG}/vllm/model_executor/kernels/linear/mixed_precision/w4a8_lanecol.py"; \
     mkdir -p /opt/gfx906-overlays; \
@@ -105,5 +118,9 @@ RUN set -eux; \
         || { echo "BUILD FAILED: ple_layer.py is $(wc -l < "$p") lines, expected 1288 (the PleOffloadLayer copy inherited from the base)" >&2; exit 1; }; \
     grep -q "class Qwen4ExpNGramEmbedding(PleOffloadLayer)" "$p" \
         || { echo "BUILD FAILED: ple_layer.py lost its PleOffloadLayer base - PLE registration would drop to 0/4 and the engine refuses to start" >&2; exit 1; }; \
+    p="${_PKG}/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py"; test "$(wc -l < "$p")" -eq 399 \
+        || { echo "BUILD FAILED: gfx906_w4a16_moe.py is $(wc -l < "$p") lines, expected 399 (loads the MoE kernel override)" >&2; exit 1; }; \
+    test -s /usr/local/lib/gfx906_moe_override.so \
+        || { echo "BUILD FAILED: gfx906_moe_override.so missing - the base kernel would silently serve" >&2; exit 1; }; \
     echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1412+guard / 523 / 363 / int_wna16 2322+chunked / cuda_comm 944+CAR seam / ple_layer 1288+PleOffloadLayer"; \
     rm -rf /src /stage

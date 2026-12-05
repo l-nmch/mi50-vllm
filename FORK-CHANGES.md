@@ -66,9 +66,13 @@ the memory envelope. Tuning overrides: `VLLM_GFX906_MOE_BM`, `VLLM_GFX906_MOE_NP
 
 - `VLLM_GFX906_GPTQ_MOE=1` (**off**, an exception to the rule above): lets the gfx906 W4A16 kernel take a
   symmetric GPTQ checkpoint instead of falling back to stock Triton WNA16. On
-  `palmfuture/Qwen4-35B-A3B-GPTQ-Int4` and one MI50, decode went from about 3.9 to 24 tok/s. Off because
-  the output is not validated: prompt logprobs differ from the Triton path by 0.86 nat per token on
-  average.
+  `palmfuture/Qwen4-35B-A3B-GPTQ-Int4` and one MI50, decode went from about 3.9 to 24 tok/s.
+- Dequantisation fix, no switch: the kernel folded `scale * (1024 + zero)` into one fp16 constant, whose
+  rounding shifted half the weights by up to half a quantisation step. Every W4A16 checkpoint on this
+  kernel was affected. Relative L2 error against an fp32 reference went from 2-3.5 % to 0.07 %
+  (symmetric and asymmetric, groups of 32 and 128), the level of the Triton path. The expert block costs
+  the same at decode (M ≤ 4) and 3 to 10 % more from M = 8 up. A prebuilt base image gets the kernel
+  through `/usr/local/lib/gfx906_moe_override.so` (`csrc/rocm/moe_q_gemm_gfx906_override.cpp`).
 
 ## CUDA graphs, KV sizing, policy
 

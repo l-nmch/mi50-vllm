@@ -21,6 +21,7 @@ import torch
 import vllm.model_executor.layers.fused_moe.modular_kernel as mk
 from vllm import _custom_ops as ops
 from vllm import envs
+from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe import (
     FusedMoEActivationFormat,
     FusedMoEExpertsModular,
@@ -36,6 +37,8 @@ from vllm.model_executor.layers.fused_moe.utils import _resize_cache
 from vllm.model_executor.layers.quantization.utils.quant_utils import QuantKey
 from vllm.platforms import current_platform
 
+logger = init_logger(__name__)
+
 if current_platform.is_rocm():
     from vllm.platforms.rocm import on_gfx906
 else:
@@ -48,6 +51,16 @@ def _has_gfx906_moe_op() -> bool:
     return hasattr(torch.ops, "_rocm_C") and hasattr(
         torch.ops._rocm_C, "moe_gptq_gemm_gfx906"
     )
+
+
+# A kernel fix built from csrc/rocm and layered over a prebuilt _rocm_C (see
+# csrc/rocm/moe_q_gemm_gfx906_override.cpp). It must load after _rocm_C, which
+# the vllm.platforms.rocm import above has done. A source build has the fixed
+# kernel in _rocm_C itself and no such library.
+_MOE_KERNEL_OVERRIDE = "/usr/local/lib/gfx906_moe_override.so"
+if _has_gfx906_moe_op() and os.path.exists(_MOE_KERNEL_OVERRIDE):
+    torch.ops.load_library(_MOE_KERNEL_OVERRIDE)
+    logger.info("gfx906 MoE kernel overridden by %s", _MOE_KERNEL_OVERRIDE)
 
 
 def _has_gfx906_align_m1_op() -> bool:

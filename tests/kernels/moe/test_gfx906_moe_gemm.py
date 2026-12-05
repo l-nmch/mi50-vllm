@@ -16,6 +16,9 @@ Run (on a gfx906 host / with the ROCm image):
 import pytest
 import torch
 
+# Loads the MoE kernel override when the image ships one, so the tests cover the
+# kernel that actually serves.
+import vllm.model_executor.layers.fused_moe.experts.gfx906_w4a16_moe  # noqa: F401
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import (
     moe_align_block_size,
 )
@@ -202,6 +205,22 @@ def _run_case(M, N13, K13, N2, K2, block_m, gs=GS, layout=None):
             ref_out[tok[i]] += h[i]
     err2 = (out.float() - ref_out).abs().max().item()
     rel2 = err2 / ref_out.abs().max().item()
+
+    # The max-error tolerances below are too loose to see a systematic
+    # dequantisation bias, which once left 2-3 % L2 error on every output. fp16
+    # rounding alone stays under 0.1 %.
+    wdeq1 = _dequant_ref(w13, s13, zz13, q13, gs)
+    ref1_all = torch.stack(
+        [
+            x[t].float() @ wdeq1[topk_ids[t, j]].t()
+            for t in range(M)
+            for j in range(TOPK)
+        ]
+    )
+    l2_1 = ((c1.float() - ref1_all).norm() / ref1_all.norm()).item()
+    l2_2 = ((out.float() - ref_out).norm() / ref_out.norm()).item()
+    assert l2_1 < 5e-3, f"gemm1 biased against reference: rel L2 {l2_1:.2e}"
+    assert l2_2 < 5e-3, f"gemm2 biased against reference: rel L2 {l2_2:.2e}"
 
     # M=1 takes the relative-error denominator over only TOPK rows, so fp16
     # accumulation noise is ~2x noisier there; BM=16 has the largest per-cell

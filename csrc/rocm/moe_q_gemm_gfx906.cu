@@ -107,24 +107,30 @@ __forceinline__ __device__ void loadN_zeros(const uint32_t* qzeros_row, int n,
 }
 
 // Precompute scale-baked dequant constants for one zero/scale pair.
-//   z1z16[0] = scale * (-1024 - zero)   ("low" pairs: q + 1024)
-//   z1z16[1] = scale * (-64 - zero)     ("high" pairs: q*16 + 1024)
+//   z1z16[0] = scale * -1024            ("low" pairs: q + 1024)
+//   z1z16[1] = scale * -64              ("high" pairs: q*16 + 1024)
 //   y1y16[0] = scale * 1
 //   y1y16[1] = scale * (1/16)
+//   zs       = scale * zero
+// The zero point is subtracted on its own. Folding it into z1z16 would round
+// scale * (1024 + zero) to fp16, which for zero = 8 shifts the low-pair
+// weights by up to half a quantisation step (~5 % error on the expert output).
+// Both z1z16 constants are power-of-two multiples of scale, hence exact, and
+// the FMA rounds only once, so it yields round(q * scale).
 __forceinline__ __device__ void prep_zero_scale_fp16(uint32_t zero, half scale,
                                                      half2 (&z1z16)[2],
-                                                     half2 (&y1y16)[2]) {
-  half z1 = __float2half_rn(-1024.0f - (float)zero);
-  half z16 = __hsub(__int2half_rn(-64), __int2half_rn((int)zero));
-
+                                                     half2 (&y1y16)[2],
+                                                     half2 &zs) {
   half2 scale2 = __half2half2(scale);
-  z1z16[0] = __hmul2(scale2, __half2half2(z1));
-  z1z16[1] = __hmul2(scale2, __half2half2(z16));
+  z1z16[0] = __hmul2(scale2, __half2half2(__float2half_rn(-1024.0f)));
+  z1z16[1] = __hmul2(scale2, __half2half2(__float2half_rn(-64.0f)));
 
   half y1 = __float2half_rn(1.0f);
   half y16 = __float2half_rn(1.0f / 16.0f);
   y1y16[0] = __hmul2(scale2, __half2half2(y1));
   y1y16[1] = __hmul2(scale2, __half2half2(y16));
+
+  zs = __hmul2(scale2, __half2half2(__int2half_rn((int)zero)));
 }
 
 // Dequantize one int32 (8 shuffled 4-bit weights) into 4 half2 pairs with the
@@ -132,7 +138,8 @@ __forceinline__ __device__ void prep_zero_scale_fp16(uint32_t zero, half scale,
 __forceinline__ __device__ void dequant_4bit_8_fp16(uint32_t qa,
                                                     half2 (&dq)[4],
                                                     half2 (&z1z16)[2],
-                                                    half2 (&y1y16)[2]) {
+                                                    half2 (&y1y16)[2],
+                                                    half2 zs) {
   const uint32_t c0 = 0x64006400;
 
   union {
@@ -145,10 +152,10 @@ __forceinline__ __device__ void dequant_4bit_8_fp16(uint32_t qa,
   q2.u = (qa_hi & 0x000F000F) | c0;  // half2(q[4]+1024, q[5]+1024)
   q3.u = (qa_hi & 0x00F000F0) | c0;  // half2(q[6]*16+1024, q[7]*16+1024)
 
-  dq[0] = __hfma2(q0.h2, y1y16[0], z1z16[0]);
-  dq[1] = __hfma2(q1.h2, y1y16[1], z1z16[1]);
-  dq[2] = __hfma2(q2.h2, y1y16[0], z1z16[0]);
-  dq[3] = __hfma2(q3.h2, y1y16[1], z1z16[1]);
+  dq[0] = __hsub2(__hfma2(q0.h2, y1y16[0], z1z16[0]), zs);
+  dq[1] = __hsub2(__hfma2(q1.h2, y1y16[1], z1z16[1]), zs);
+  dq[2] = __hsub2(__hfma2(q2.h2, y1y16[0], z1z16[0]), zs);
+  dq[3] = __hsub2(__hfma2(q3.h2, y1y16[1], z1z16[1]), zs);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +250,7 @@ __global__ void __launch_bounds__(THREADS_X) moe_gemm_q4_kernel_gfx906(
 
   // Per-column dequant constants (N_PER_THREAD columns per thread)
   half2 z1z16_h[N_PER_THREAD][2], y1y16_h[N_PER_THREAD][2];
+  half2 zs_h[N_PER_THREAD];
 
   auto refresh_group = [&](int g) {
     const half* sc_row = expert_scales + g * size_n;
@@ -260,7 +268,7 @@ __global__ void __launch_bounds__(THREADS_X) moe_gemm_q4_kernel_gfx906(
     for (int i = 0; i < N_PER_THREAD; ++i) {
       half scale = sc_row[n + i];
       prep_zero_scale_fp16((uint32_t)(zeros[i] + zero_offset), scale,
-                           z1z16_h[i], y1y16_h[i]);
+                           z1z16_h[i], y1y16_h[i], zs_h[i]);
     }
   };
 
@@ -310,7 +318,7 @@ __global__ void __launch_bounds__(THREADS_X) moe_gemm_q4_kernel_gfx906(
       half2 dq[N_PER_THREAD][4];
       #pragma unroll
       for (int i = 0; i < N_PER_THREAD; ++i)
-        dequant_4bit_8_fp16(b_w[j][i], dq[i], z1z16_h[i], y1y16_h[i]);
+        dequant_4bit_8_fp16(b_w[j][i], dq[i], z1z16_h[i], y1y16_h[i], zs_h[i]);
 
       #pragma unroll
       for (int m = 0; m < BLOCK_SIZE_M; ++m) {
@@ -466,6 +474,7 @@ __global__ void __launch_bounds__(THREADS)
   const uint32_t* b_ptr = expert_weights + qk * size_n + n;
 
   half2 z1z16_h[NPT][2], y1y16_h[NPT][2];
+  half2 zs_h[NPT];
   auto refresh_group = [&](int g) {
     const half* sc_row = expert_scales + g * size_n;
     int zeros[NPT];
@@ -483,7 +492,7 @@ __global__ void __launch_bounds__(THREADS)
     for (int i = 0; i < NPT; ++i) {
       half scale = sc_row[n + i];
       prep_zero_scale_fp16((uint32_t)(zeros[i] + zero_offset), scale,
-                           z1z16_h[i], y1y16_h[i]);
+                           z1z16_h[i], y1y16_h[i], zs_h[i]);
     }
   };
   refresh_group(group);
@@ -520,7 +529,7 @@ __global__ void __launch_bounds__(THREADS)
       half2 dq[NPT][4];
       #pragma unroll
       for (int i = 0; i < NPT; ++i)
-        dequant_4bit_8_fp16(b_w[j][i], dq[i], z1z16_h[i], y1y16_h[i]);
+        dequant_4bit_8_fp16(b_w[j][i], dq[i], z1z16_h[i], y1y16_h[i], zs_h[i]);
       const half* a_ptr =
           reinterpret_cast<const half*>(&block_a[w][a_off]);
       #pragma unroll
