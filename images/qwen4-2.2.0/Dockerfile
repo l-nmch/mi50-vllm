@@ -3,7 +3,11 @@
 # Overlay on the published 2.2.0 image (vLLM 0.35.0.dev0, whose sources are not in
 # this tree), adding the two gfx906 MoE changes of this branch:
 #   - the W4A16 dequantisation fix, as an op override over the prebuilt _rocm_C;
-#   - the opt-in symmetric GPTQ path (VLLM_GFX906_GPTQ_MOE=1), as a patch.
+#   - the opt-in symmetric GPTQ path (VLLM_GFX906_GPTQ_MOE=1), as a patch;
+# and repairing two defects of the published image (boot-fixes.patch):
+#   - _allocate_kv_cache_buffer raises NameError and returns nothing;
+#   - GFX906_HIP is missing from the WNA16 backend priority list, so MoE runs
+#     on the generic Triton kernel.
 # One COPY and one RUN: the base is close to the overlay2 layer cap.
 #
 #   docker build -f images/qwen4-2.2.0/Dockerfile -t mi50-vllm:2.2.0-moefix .
@@ -31,6 +35,8 @@ RUN set -eux; \
     install -m644 /src/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py \
         "${_PKG}/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py"; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/gptq-moe.patch; \
+    patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/boot-fixes.patch; \
+    grep -q "return gfx906 + prioritize_humming" "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
     grep -q "_is_gptq_sym_moe" "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
     grep -q "_MOE_KERNEL_OVERRIDE" "${_PKG}/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py"; \
     test -s /usr/local/lib/gfx906_moe_override.so; \

@@ -1,0 +1,70 @@
+--- a/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-06 00:51:31.564768308 +0100
++++ b/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-06 00:51:31.581110312 +0100
+@@ -333,6 +333,14 @@
+     if current_platform.is_xpu():
+         return [WNA16MoEBackend.XPU]
+ 
++    # gfx906 W4A16 HIP kernel first, as in 2.1.0 (dropped from the 2.2.0 list).
++    gfx906: list[WNA16MoEBackend] = []
++    if current_platform.is_rocm():
++        from vllm.platforms.rocm import on_gfx906
++
++        if on_gfx906() and hasattr(torch.ops._rocm_C, "moe_gptq_gemm_gfx906"):
++            gfx906.append(WNA16MoEBackend.GFX906_HIP)
++
+     backends = [
+         # Native HIP kernels, gated on gfx11 / gfx1100 by
+         # _supports_current_device(). RDNA3_INT4_INT8 is only tried for a
+@@ -346,7 +354,7 @@
+         WNA16MoEBackend.HUMMING,
+         WNA16MoEBackend.EMULATION,
+     ]
+-    return prioritize_humming(backends)
++    return gfx906 + prioritize_humming(backends)
+ 
+ 
+ # int4 runs as DA8W4 and int8 as DA8W8. The op infers which from the pack factor
+--- a/vllm/v1/worker/utils.py	2026-12-06 00:51:31.563620778 +0100
++++ b/vllm/v1/worker/utils.py	2026-12-06 00:51:31.580480364 +0100
+@@ -685,40 +685,7 @@
+     buf = torch.zeros(buf_size, dtype=torch.int8, device=device)
+     if __import__("os").environ.get("GFX906_FA_DEBUG_SHAPES"):
+         print(f"[alloc] buffer zeroed ({buf.numel()} B)", flush=True)
+-
+-    kv_caches: dict[str, torch.Tensor] = {}
+-    for tensor in kv_cache_config.kv_cache_tensors:
+-        layer_name = tensor.layers[0]
+-        group_id, group = next(
+-            (group_id, group)
+-            for group_id, group in enumerate(kv_cache_config.kv_cache_groups)
+-            if layer_name in group.layer_names
+-        )
+-        spec = group.kv_cache_spec
+-        if isinstance(spec, UniformTypeKVCacheSpecs):
+-            spec = spec.kv_cache_specs[layer_name]
+-
+-        if not spec.has_layer_views:
+-            kv_caches.update((name, buf) for name in tensor.layers)
+-            continue
+-
+-        num_blocks = kv_cache_config.num_blocks_of(tensor)
+-        kernel_block_size = None
+-        if kernel_block_sizes is not None and group_id < len(kernel_block_sizes):
+-            kernel_block_size = kernel_block_sizes[group_id]
+-        if isinstance(spec, MLAAttentionSpec) and spec.storage_block_size is not None:
+-            kernel_block_size = spec.storage_block_size
+-
+-        views = create_kv_cache_views(
+-            buf,
+-            spec,
+-            num_blocks,
+-            layout,
+-            tensor,
+-            kernel_block_size=kernel_block_size,
+-        )
+-        kv_caches.update(zip(tensor.layers, views))
+-    return kv_caches
++    return buf
+ 
+ 
+ def prepare_kernel_block_sizes(
