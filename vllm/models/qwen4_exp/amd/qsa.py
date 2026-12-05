@@ -86,6 +86,12 @@ class Qwen4ExpQSAFlashAttentionBackend(FlashAttentionBackend):
         AMD_QSA_KV_CACHE_DTYPES
     )
 
+    @classmethod
+    def supports_kv_cache_dtype(cls, kv_cache_dtype: CacheDType | None) -> bool:
+        # The parent asks whether FlashAttention can read a quantised cache;
+        # here the QSA kernel reads it.
+        return kv_cache_dtype is None or kv_cache_dtype in cls.supported_kv_cache_dtypes
+
     @staticmethod
     def get_name() -> str:
         return "QWEN4_EXP_QSA_TRITON"
