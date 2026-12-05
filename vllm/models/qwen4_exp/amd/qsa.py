@@ -69,11 +69,22 @@ class Qwen4ExpQSAMetadataBuilder(FlashAttentionMetadataBuilder):
     _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.UNIFORM_BATCH
 
 
+# The AMD sparse-attention kernel also reads an e4m3 main K/V cache. Kept out of
+# the shared constant: the NVIDIA kernel has no such path.
+AMD_QSA_FP8_KV_DTYPES: tuple[CacheDType, ...] = ("fp8", "fp8_e4m3")
+AMD_QSA_KV_CACHE_DTYPES: tuple[CacheDType, ...] = (
+    *QSA_KV_CACHE_DTYPES,
+    *AMD_QSA_FP8_KV_DTYPES,
+)
+
+
 class Qwen4ExpQSAFlashAttentionBackend(FlashAttentionBackend):
     """FullAttentionSpec backend used by the merged QSA owner."""
 
     supported_dtypes: ClassVar[list[torch.dtype]] = list(QSA_ACTIVATION_DTYPES)
-    supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = list(QSA_KV_CACHE_DTYPES)
+    supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = list(
+        AMD_QSA_KV_CACHE_DTYPES
+    )
 
     @staticmethod
     def get_name() -> str:
@@ -107,17 +118,42 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
     supports_dcp: bool = False
     supports_pcp: bool = False
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        num_heads: int,
+        head_size: int,
+        scale: float,
+        num_kv_heads: int,
+        alibi_slopes: list[float] | None,
+        sliding_window: int | None,
+        kv_cache_dtype: str,
+        *args,
+        **kwargs,
+    ) -> None:
+        # The base class rejects a quantised cache that FlashAttention cannot
+        # read. QSA reads it with its own kernel, so hide fp8 from that check.
+        super().__init__(
+            num_heads,
+            head_size,
+            scale,
+            num_kv_heads,
+            alibi_slopes,
+            sliding_window,
+            "auto" if kv_cache_dtype in AMD_QSA_FP8_KV_DTYPES else kv_cache_dtype,
+            *args,
+            **kwargs,
+        )
+        # Used by the inherited cache write, which quantises to fp8.
+        self.kv_cache_dtype = kv_cache_dtype
         if not is_flash_attn_varlen_func_available():
             raise NotImplementedError("Qwen4Exp QSA requires FlashAttention")
         if self.dcp_world_size != 1:
             raise NotImplementedError(
                 "Qwen4Exp QSA does not support decode context parallelism"
             )
-        if self.kv_cache_dtype not in QSA_KV_CACHE_DTYPES:
+        if self.kv_cache_dtype not in AMD_QSA_KV_CACHE_DTYPES:
             raise NotImplementedError(
-                "Qwen4Exp QSA requires an FP16 or BF16 main KV cache"
+                "Qwen4Exp QSA requires an FP16, BF16 or FP8 (e4m3) main KV cache"
             )
         self.supports_quant_query_input = False
 
@@ -155,9 +191,14 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
         key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
         key_cache = canonicalize_singleton_dim_strides(key_cache)
         value_cache = canonicalize_singleton_dim_strides(value_cache)
-        if query.dtype not in QSA_ACTIVATION_DTYPES or key_cache.dtype != query.dtype:
+        cache_dtype = (
+            torch.uint8
+            if self.kv_cache_dtype in AMD_QSA_FP8_KV_DTYPES
+            else query.dtype
+        )
+        if query.dtype not in QSA_ACTIVATION_DTYPES or key_cache.dtype != cache_dtype:
             raise NotImplementedError(
-                "Qwen4Exp QSA requires matching 2-byte float Q/K/V"
+                "Qwen4Exp QSA requires 2-byte float Q and a matching or FP8 K/V"
             )
 
         from .ops.qsa import qsa_sparse_paged_attention
@@ -196,9 +237,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
             raise ValueError("Qwen4Exp QSA requires a paged KV cache")
         if model_config.dtype not in QSA_ACTIVATION_DTYPES:
             raise NotImplementedError("Qwen4Exp QSA requires FP16 or BF16 activations")
-        if cache_config.cache_dtype not in QSA_KV_CACHE_DTYPES:
+        if cache_config.cache_dtype not in AMD_QSA_KV_CACHE_DTYPES:
             raise NotImplementedError(
-                "Qwen4Exp QSA requires an FP16 or BF16 main KV cache"
+                "Qwen4Exp QSA requires an FP16, BF16 or FP8 (e4m3) main KV cache"
             )
         if getattr(quant_config, "kv_cache_scheme", None) is not None:
             raise NotImplementedError("Qwen4Exp QSA does not support KV quantization")
@@ -280,7 +321,10 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
         self.kv_cache_torch_dtype = kv_cache_dtype_str_to_dtype(
             self.kv_cache_dtype, model_config
         )
-        if self.kv_cache_torch_dtype not in QSA_ACTIVATION_DTYPES:
+        if (
+            self.kv_cache_dtype not in AMD_QSA_FP8_KV_DTYPES
+            and self.kv_cache_torch_dtype not in QSA_ACTIVATION_DTYPES
+        ):
             raise NotImplementedError(
                 "Qwen4Exp QSA requires FP16 or BF16 cache storage"
             )

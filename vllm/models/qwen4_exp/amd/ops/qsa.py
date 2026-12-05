@@ -328,6 +328,24 @@ def _expand_qsa_indices_kernel(
 
 
 @triton.jit
+def _qsa_decode_e4m3fn(raw):
+    """Decode e4m3fn bytes to FP16 with integer ops (no hardware FP8 needed)."""
+    bits = raw.to(tl.int32)
+    magnitude = bits & 0x7F
+    # Normal: rebias the exponent (7 -> 15) and widen the mantissa.
+    normal = (magnitude << 7) + (8 << 10)
+    # Subnormal: mantissa * 2^-9, which is representable as a normal FP16.
+    subnormal = (
+        (magnitude.to(tl.float32) * 0.001953125)
+        .to(tl.float16)
+        .to(tl.int16, bitcast=True)
+        .to(tl.int32)
+    )
+    half = tl.where(magnitude >= 8, normal, subnormal) | ((bits & 0x80) << 8)
+    return half.to(tl.int16).to(tl.float16, bitcast=True)
+
+
+@triton.jit
 def _qsa_sparse_paged_gqa_splitk_kernel(
     q_ptr,
     k_cache_ptr,
@@ -363,6 +381,7 @@ def _qsa_sparse_paged_gqa_splitk_kernel(
     NUM_TILES: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    FP8_CACHE: tl.constexpr,
 ) -> None:
     row = tl.program_id(0)
     kv_head = tl.program_id(1)
@@ -435,6 +454,10 @@ def _qsa_sparse_paged_gqa_splitk_kernel(
             mask=valid[:, None],
             other=0.0,
         )
+        if FP8_CACHE:
+            # Cache scales are 1.0: no checkpoint with KV scales is accepted.
+            keys = _qsa_decode_e4m3fn(keys).to(query.dtype)
+            values = _qsa_decode_e4m3fn(values).to(query.dtype)
         scores = tl.dot(query, keys)
         # Scaling scores avoids re-quantizing a scaled query to 2-byte float.
         scores *= softmax_scale_log2
@@ -1086,7 +1109,7 @@ def qsa_sparse_paged_attention(
     token_to_req: torch.Tensor,
     out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Run sparse GQA directly over paged 2-byte-float K/V caches."""
+    """Run sparse GQA directly over paged 2-byte-float or e4m3 K/V caches."""
 
 
     if not q.is_cuda or not HAS_TRITON:
@@ -1106,7 +1129,9 @@ def qsa_sparse_paged_attention(
     head_dim = q.shape[2]
     assert head_dim >= 16 and (head_dim & (head_dim - 1)) == 0
     assert q.dtype in QSA_ACTIVATION_DTYPES
-    assert q.dtype == k_cache.dtype == v_cache.dtype
+    fp8_cache = k_cache.dtype == torch.uint8
+    assert k_cache.dtype == v_cache.dtype
+    assert fp8_cache or k_cache.dtype == q.dtype
     assert logical_indices.dtype == block_table.dtype == torch.int32
     assert token_to_req.dtype == torch.int32
     assert q.device == k_cache.device == v_cache.device
@@ -1202,6 +1227,7 @@ def qsa_sparse_paged_attention(
         NUM_TILES=num_tiles,
         BLOCK_M=block_m,
         BLOCK_N=block_n,
+        FP8_CACHE=fp8_cache,
         num_warps=partial_warps,
         num_stages=partial_stages,
     )

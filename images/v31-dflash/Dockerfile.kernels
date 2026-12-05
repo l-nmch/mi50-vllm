@@ -79,12 +79,12 @@ RUN set -eux; \
         || { echo "BUILD FAILED: gpu_worker.py has no KV sizing decomposition print - the base image's older copy won" >&2; exit 1; }; \
     p="${_PKG}/vllm/engine/arg_utils.py";            test "$(wc -l < "$p")" -eq 3272 \
         || { echo "BUILD FAILED: arg_utils.py is $(wc -l < "$p") lines, expected 3272" >&2; exit 1; }; \
-    p="${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; test "$(wc -l < "$p")" -eq 1386 \
-        || { echo "BUILD FAILED: qwen4_exp amd/ops/qsa.py is $(wc -l < "$p") lines, expected 1386 (repo version)" >&2; exit 1; }; \
+    p="${_PKG}/vllm/models/qwen4_exp/amd/ops/qsa.py"; test "$(wc -l < "$p")" -eq 1412 \
+        || { echo "BUILD FAILED: qwen4_exp amd/ops/qsa.py is $(wc -l < "$p") lines, expected 1412 (repo version)" >&2; exit 1; }; \
     grep -q "_TOPK_KERNEL_MAX_WIDTH" "$p" \
         || { echo "BUILD FAILED: qsa.py has no gfx906 top-k guard - the base image's stale copy won" >&2; exit 1; }; \
-    p="${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; test "$(wc -l < "$p")" -eq 473 \
-        || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 473" >&2; exit 1; }; \
+    p="${_PKG}/vllm/models/qwen4_exp/amd/qsa.py"; test "$(wc -l < "$p")" -eq 517 \
+        || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 517" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; test "$(wc -l < "$p")" -eq 363 \
         || { echo "BUILD FAILED: indexer_qsa.py is $(wc -l < "$p") lines, expected 363" >&2; exit 1; }; \
     p="${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; test "$(wc -l < "$p")" -eq 2322 \
@@ -105,5 +105,5 @@ RUN set -eux; \
         || { echo "BUILD FAILED: ple_layer.py is $(wc -l < "$p") lines, expected 1288 (the PleOffloadLayer copy inherited from the base)" >&2; exit 1; }; \
     grep -q "class Qwen4ExpNGramEmbedding(PleOffloadLayer)" "$p" \
         || { echo "BUILD FAILED: ple_layer.py lost its PleOffloadLayer base - PLE registration would drop to 0/4 and the engine refuses to start" >&2; exit 1; }; \
-    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1386+guard / 473 / 363 / int_wna16 2287+chunked / cuda_comm 944+CAR seam / ple_layer 1288+PleOffloadLayer"; \
+    echo "fork sources present and asserted: so x3 / lanecol single-source / 1026 / 1728 / 2152+print / 3272 / qsa 1412+guard / 517 / 363 / int_wna16 2322+chunked / cuda_comm 944+CAR seam / ple_layer 1288+PleOffloadLayer"; \
     rm -rf /src /stage
