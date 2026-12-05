@@ -81,8 +81,8 @@ RUN set -eux; \
         || { echo "BUILD FAILED: qwen4_exp amd/qsa.py is $(wc -l < "$p") lines, expected 473" >&2; exit 1; }; \
     p="${_PKG}/vllm/models/qwen4_exp/amd/indexer_qsa.py"; test "$(wc -l < "$p")" -eq 363 \
         || { echo "BUILD FAILED: indexer_qsa.py is $(wc -l < "$p") lines, expected 363" >&2; exit 1; }; \
-    p="${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; test "$(wc -l < "$p")" -eq 2287 \
-        || { echo "BUILD FAILED: int_wna16.py is $(wc -l < "$p") lines, expected 2287 (chunked per-expert repack)" >&2; exit 1; }; \
+    p="${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; test "$(wc -l < "$p")" -eq 2322 \
+        || { echo "BUILD FAILED: int_wna16.py is $(wc -l < "$p") lines, expected 2322 (chunked per-expert repack)" >&2; exit 1; }; \
     grep -Fq "dim=1).reshape(N, -1)" "$p" \
         || { echo "BUILD FAILED: int_wna16.py is NOT the chunked per-expert repack (missing dim=1 qzeros layout)" >&2; exit 1; }; \
     p="${_PKG}/vllm/distributed/device_communicators/cuda_communicator.py"; test "$(wc -l < "$p")" -eq 944 \
