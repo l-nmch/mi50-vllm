@@ -64,6 +64,12 @@ changes nothing else, which is useful for bisecting a numerical complaint.
 Expert GEMMs with a dedicated M=1 decode path and a chunked per-expert repack that keeps the load inside
 the memory envelope. Tuning overrides: `VLLM_GFX906_MOE_BM`, `VLLM_GFX906_MOE_NPT`, `VLLM_GFX906_MOE_M1`.
 
+- `VLLM_GFX906_GPTQ_MOE=1` (**off**, an exception to the rule above): lets the gfx906 W4A16 kernel take a
+  symmetric GPTQ checkpoint instead of falling back to stock Triton WNA16. On
+  `palmfuture/Qwen4-35B-A3B-GPTQ-Int4` and one MI50, decode went from about 3.9 to 24 tok/s. Off because
+  the output is not validated: prompt logprobs differ from the Triton path by 0.86 nat per token on
+  average.
+
 ## CUDA graphs, KV sizing, policy
 
 The graph ladder, the KV decomposition print and the profile-time graph estimate are all on unless
@@ -145,6 +151,13 @@ qwen4_exp onboarding, the sparse-attention top-k guard, and PLE-aware layer clas
 env: above its verified kernel ceiling the selection falls back to the reference path and warns once,
 a 262144 budget triggers it, the official 2048 never does. Also here: minimax m3, kimi k3, gemma,
 qwen3.5/dflash speculators, mamba/GDN fixes.
+
+- `qwen4` tool-call and reasoning parsers, copied unchanged from upstream vLLM `281bfa5e3`
+  (`--tool-call-parser qwen4 --reasoning-parser qwen4`). The upstream `qwen4` renderer is not ported.
+- `--kv-cache-dtype fp8` for the main K/V cache of the sparse-attention layers, e4m3 with a scale of
+  1.0, decoded in the Triton kernel with integer ops. On a MI50 the kernel output equals the FP16 kernel
+  on the dequantised cache; against an exact FP16 cache it differs by about 3 % (relative L2, random
+  data). The linear-attention state and the indexer caches are not affected.
 
 ## Disaggregated prefill/decode (Mooncake)
 
