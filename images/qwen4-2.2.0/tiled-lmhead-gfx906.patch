@@ -1,0 +1,13 @@
+--- a/vllm/model_executor/layers/vocab_parallel_embedding.py
++++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
+@@ -74,6 +74,10 @@
+             dispatch_cpu_unquantized_gemm(layer, remove_weight=False)
+         elif current_platform.is_cuda() and isinstance(layer, ParallelLMHead):
+             maybe_use_skinny_gemm(layer)
++        elif current_platform.is_rocm() and isinstance(layer, ParallelLMHead):
++            from vllm.model_executor.layers.gfx906_tiled_gemm import maybe_tile_layer
++
++            maybe_tile_layer(layer)
+ 
+     def apply(
+         self,

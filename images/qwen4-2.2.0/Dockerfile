@@ -45,6 +45,7 @@ RUN set -eux; \
         "${_PKG}/vllm/model_executor/layers/gfx906_tiled_gemm.py"; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/tiled-gemm-gfx906.patch; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/tiled-linear-gfx906.patch; \
+    patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/tiled-lmhead-gfx906.patch; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/qsa-rows-gfx906.patch; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/qsa-sparse-gfx906.patch; \
     grep -q "return gfx906 + prioritize_humming" "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \

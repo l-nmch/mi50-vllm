@@ -34,7 +34,7 @@ _PLAN = {
     (8192, 256): {2: (18, 4), 3: (19, 4), 4: (19, 4), 8: (19, 4), 16: (19, 1), 32: (20, 1), 64: (20, 1)},
 }
 
-# Weights of at least 8 MiB (not the output head) are not kept in two layouts: the row-major copy
+# Weights of at least 8 MiB (the output head included) are not kept in two layouts: the row-major copy
 # is dropped when the layer is loaded and these shapes use the tiled kernel at every batch size
 # up to 64 (best variant per batch size, whether or not it beats the old path, since the old path
 # no longer has the weight). Larger batches rebuild a row-major weight for the call.
@@ -46,6 +46,7 @@ _FULL = {
     (9216, 2048): {1: (13, 4), 2: (13, 4), 4: (20, 4), 8: (20, 4), 16: (20, 4), 32: (21, 4), 64: (21, 4)},
     (10240, 2048): {1: (19, 2), 2: (19, 2), 4: (19, 2), 8: (20, 2), 16: (20, 2), 32: (23, 2), 64: (21, 2)},
     (12288, 2048): {1: (19, 2), 2: (19, 2), 4: (19, 2), 8: (20, 2), 16: (20, 2), 32: (23, 2), 64: (21, 2)},
+    (248320, 2048): {1: (13, 2), 2: (13, 1), 4: (20, 1), 8: (20, 1), 16: (21, 1), 32: (21, 4), 64: (21, 2)},
 }
 
 _lib = None
@@ -115,8 +116,17 @@ def _inplace_gemm(x, weight, bias, tiled):
     sizes = _FULL[(n_rows, k)]
     entry = next((sizes[s] for s in sizes if s >= n), None)
     lib = _load()
-    if entry is None or bias is not None or x.dtype != torch.float16:
+    if bias is not None or x.dtype != torch.float16:
         return torch.nn.functional.linear(x, _untile(tiled, n_rows, k), bias)
+    if entry is None:
+        if n_rows < 100000:
+            return torch.nn.functional.linear(x, _untile(tiled, n_rows, k), bias)
+        # The output head (1 GB) is never rebuilt in row-major form: large batches go in chunks.
+        last = max(sizes)
+        flat = x.reshape(n, k)
+        outs = [_launch(lib, flat[i:i + last], tiled, sizes[last], min(last, n - i), n_rows, k)
+                for i in range(0, n, last)]
+        return torch.cat(outs).reshape(*x.shape[:-1], n_rows)
     return _launch(lib, x, tiled, entry, n, n_rows, k)
 
 
