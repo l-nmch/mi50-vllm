@@ -84,6 +84,61 @@
      elif backend in (WNA16MoEBackend.TRITON, WNA16MoEBackend.RDNA3_INT4_INT8):
          # All inputs arrive in canonical N-first format; view as uint8.
          w13_uint8 = w13.contiguous().view(torch.uint8)
+--- a/vllm/v1/core/kv_cache_utils.py	2026-12-06 01:19:00.271574067 +0100
++++ b/vllm/v1/core/kv_cache_utils.py	2026-12-06 01:19:01.845578225 +0100
+@@ -1114,52 +1114,6 @@
+ ) -> None:
+     """Store and log the resolved KV cache capacity."""
+     num_tokens, max_concurrency = get_kv_cache_capacity(vllm_config, kv_cache_config)
+-    # KV GEOMETRY dump — one line, the whole allocation: blocks x page_size vs the
+-    # sizing pool, per-group page bytes, the per-request block demand and which
+-    # limit (device pool vs hisparse host pool) binds the token count.
+-    _grp_dump = []
+-    _nbpr = 0
+-    _hbpr = 0
+-    _dev_page_sum = 0
+-    for _g in kv_cache_config.kv_cache_groups:
+-        _spec = _g.kv_cache_spec
+-        _layers = len(getattr(_spec, "kv_cache_specs", {}) or {}) or 1
+-        _psz = int(getattr(_spec, "page_size_bytes", 0))
+-        _req = (_spec.max_memory_usage_bytes(vllm_config) + _psz - 1) // _psz
+-        if _g.host_resident:
+-            _hbpr += _req
+-        else:
+-            _nbpr += _req
+-            _dev_page_sum += _psz
+-        _one = next(iter(getattr(_spec, "kv_cache_specs", {}).values()), None) or _spec
+-        _kvh = getattr(_one, "num_kv_heads", None)
+-        _hs = getattr(_one, "head_size", None)
+-        _grp_dump.append(
+-            f"L{_layers} psz={_psz} req={_req} host={int(_g.host_resident)} "
+-            f"kvh={_kvh} hs={_hs} {type(_spec).__name__}"
+-        )
+-    _limits = []
+-    if _nbpr:
+-        _limits.append(kv_cache_config.num_blocks / _nbpr)
+-    if _hbpr:
+-        _limits.append(
+-            (kv_cache_config.hisparse_host_num_blocks or 0) / _hbpr
+-        )
+-    logger.info(
+-        "KV GEOMETRY: block_size=%d dtype=%s num_blocks=%d host_blocks=%s "
+-        "blocks_per_req(dev=%d host=%d) limits=[%s] binding=%.4f "
+-        "dev_pool=%.3f GiB groups=[%s] tokens=%d",
+-        vllm_config.cache_config.block_size,
+-        vllm_config.cache_config.cache_dtype,
+-        kv_cache_config.num_blocks,
+-        kv_cache_config.hisparse_host_num_blocks,
+-        _nbpr, _hbpr,
+-        ",".join(f"{x:.3f}" for x in _limits),
+-        min(_limits) if _limits else -1.0,
+-        kv_cache_config.num_blocks * _dev_page_sum / (1 << 30),
+-        " | ".join(_grp_dump),
+-        num_tokens,
+-    )
+     vllm_config.cache_config.kv_cache_max_concurrency = max_concurrency
+     max_model_len = vllm_config.model_config.max_model_len
+     pools = _kv_cache_device_name(vllm_config)
 --- a/vllm/v1/worker/utils.py	2026-12-06 00:51:31.563620778 +0100
 +++ b/vllm/v1/worker/utils.py	2026-12-06 00:51:31.580480364 +0100
 @@ -685,40 +685,7 @@

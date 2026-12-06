@@ -6,6 +6,7 @@
 #   - the opt-in symmetric GPTQ path (VLLM_GFX906_GPTQ_MOE=1), as a patch;
 # and repairing two defects of the published image (boot-fixes.patch):
 #   - _allocate_kv_cache_buffer raises NameError and returns nothing;
+#   - a KV geometry log line reads a removed KVCacheGroup attribute;
 #   - GFX906_HIP is missing from the WNA16 backend priority list, so MoE runs
 #     on the generic Triton kernel; its safety gates and weight processing
 #     dispatch are missing too.
