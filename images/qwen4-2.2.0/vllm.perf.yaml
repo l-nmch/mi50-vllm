@@ -1,0 +1,19 @@
+served-model-name: Qwen/Qwen4-35B-A3B
+host: 0.0.0.0
+port: 8000
+trust-remote-code: true
+tensor-parallel-size: 1
+dtype: float16
+kv-cache-dtype: fp8
+mamba-ssm-cache-dtype: float32
+gpu-memory-utilization: 0.975
+max-model-len: 131072
+max-num-seqs: 32
+max-num-batched-tokens: 1024
+enable-prefix-caching: true
+enable-auto-tool-choice: true
+tool-call-parser: qwen4
+reasoning-parser: qwen4
+compilation-config: '{"cudagraph_capture_sizes":[1,2,4,8,16,32]}'
+engram-config: '{"cpu_offload": true}'
+tokenizer: /tok

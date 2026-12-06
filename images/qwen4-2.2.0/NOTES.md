@@ -1,0 +1,53 @@
+# Qwen4-35B-A3B on one MI50 (gfx906): serving notes
+
+Image recipe, patches and measurements for serving `Qwen4-35B-A3B` (GPTQ int4 experts, fp8 PLE table) with vLLM on a single 32 GB MI50.
+
+## Build and run
+
+```sh
+docker build -f images/qwen4-2.2.0/Dockerfile -t mi50-vllm:2.2.0-qwen4-head .
+```
+
+Run with `vllm serve /model --config images/qwen4-2.2.0/vllm.perf.yaml` and these environment variables:
+
+| Variable | Value | Why |
+| --- | --- | --- |
+| `VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH` | `1` | The pinned PLE lookup is a GPU kernel reading host memory, so a full graph is safe. 36 to 54 tok/s at 1 request. |
+| `VLLM_GFX906_GPTQ_MOE` | `1` | gfx906 MoE kernel for the symmetric GPTQ checkpoint. |
+| `VLLM_USE_V2_MODEL_RUNNER` | `1` | |
+| `VLLM_GFX906_TILED_GEMM` | `1` (default) | Tiled dense GEMM, see below. |
+
+`gpu-memory-utilization` 0.975 and `max-num-seqs` 32 leave room for 32 concurrent requests (about 5 blocks of 2112 tokens each).
+
+## What the patches do
+
+- `tiled-gemm-gfx906`, `tiled-linear-gfx906`, `tiled-lmhead-gfx906`: dense weights have a 4 KiB row stride (K = 2048 in fp16), which makes memory channels conflict on MI50. Weights are re-laid out in 256-row tiles and read by `csrc/rocm/gfx906_tiled/gemm_tiled_gfx906.cu` (variants for 1 to 64 tokens, a single-token GEMV, a per-shape plan in `gfx906_tiled_gemm.py`). Large weights and the output head keep only the tiled copy, so memory does not grow. Above 64 tokens the weight is un-tiled for `F.linear`.
+- `qsa-rows-gfx906`: the one-row-per-program QSA scoring kernel was gated to gfx942. On gfx906 the 16-row tile kernel looped over every request of the tile.
+- `qsa-sparse-gfx906`: the sparse QSA split-k kernel visited all 129 tiles of the 2051-wide index list even when they were empty. A semantics-preserving skip guard and a gfx906 config (block 16, 2 warps, 64 splits up to 16 rows) cut one layer at 16 requests from 1340 us to 72 to 525 us.
+
+## Throughput (decode, tokens per second, 200-token greedy runs)
+
+| Concurrency | 1 | 4 | 8 | 16 | 32 |
+| --- | --- | --- | --- | --- | --- |
+| Starting image | 36 | 134 | 145 | 183 | not possible |
+| Full graph | 54 | 135 | 144 | 186 | |
+| This image | 73 | 207 | 300 | 457 | 691 |
+
+With 2.6k-token prompts (shared prefix): 68 at 1 request, 407 at 16, 480 at 32.
+
+## Measured and rejected
+
+- Async scheduling: no change (the step is GPU bound).
+- MoE token tile 1, 2, 8 instead of 4 (`VLLM_GFX906_MOE_BM`): no better at 32 requests, worse at 8 to 16.
+- fp16 recurrent state (`mamba-ssm-cache-dtype float16`): 0 to 6 % faster, not worth a half-precision recurrent state.
+- MTP speculative decoding: acceptance length 2.25 with 2 drafts and 1.78 with 1, but a step costs 25 to 30 ms, so 72 to 76 tok/s at 1 request and worse at 4. It also needs three fixes in the image (guard on `use_eagle`, a `launch_pdl` name in the conv-update kernel, `VLLM_MTP_DENSE=0`).
+- The prebuilt GDN decode kernel in `libmgk_serve.so` fails at launch.
+- PLE (lookup, projection, gate, short conv) costs 2 to 3 ms per step at 16 and 32 requests, about 6 %.
+
+## Where the time goes
+
+Ablation inside the real full graph (replace a module by identity), milliseconds per step at 1 / 16 / 32 requests before the last rounds of tuning: MoE 4 / 13 / n.a., GDN 4.8 / 9.8 / 16.6, QSA 2 / 3 / 2, everything else about 5 / 10 / 13. The MoE kernel is 2.1 to 2.7 times above its bandwidth floor at 16 tokens and the GDN recurrence is near the fp32 state floor. The remaining levers are a faster int4 MoE kernel and fewer small kernels per layer.
+
+## Benchmark scripts
+
+`bench/bench.py` measures steady-state decode (use the 200-token line of each pair), `bench/bench_ctx.py` adds prompt padding, `bench/quality.py` compares decode and prefill logprobs.
