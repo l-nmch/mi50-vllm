@@ -1,0 +1,154 @@
+--- a/vllm/models/qwen4_exp/amd/ops/qsa.py	2026-12-06 07:17:58.583323900 +0100
++++ b/vllm/models/qwen4_exp/amd/ops/qsa.py	2026-12-06 07:17:58.584435012 +0100
+@@ -13,7 +13,7 @@
+ from vllm import _custom_ops as ops
+ from vllm._aiter_ops import rocm_aiter_ops
+ from vllm.platforms import current_platform
+-from vllm.platforms.rocm import get_cdna_version
++from vllm.platforms.rocm import get_cdna_version, on_gfx906
+ from vllm.triton_utils import HAS_TRITON, tl, triton
+ 
+ from vllm.logger import init_logger
+@@ -419,67 +419,69 @@
+             mask=columns < TOPK,
+             other=-1,
+         )
+-        safe_token = tl.maximum(logical_token, 0)
+-        logical_page = safe_token // PAGE_SIZE
+-        page_offset = safe_token % PAGE_SIZE
+-        valid = (
+-            (request >= 0)
+-            & (request < num_requests)
+-            & (logical_token >= 0)
+-            & (logical_page < PAGE_TABLE_WIDTH)
+-        )
+-        physical_page = tl.load(
+-            block_table_ptr
+-            + safe_request * stride_table_req
+-            + tl.minimum(logical_page, PAGE_TABLE_WIDTH - 1),
+-            mask=valid,
+-            other=-1,
+-        )
+-        valid &= (physical_page >= 0) & (physical_page < num_cache_blocks)
+-        # physical_page * block stride can overflow int32 for large caches.
+-        safe_page = tl.maximum(physical_page, 0).to(tl.int64)
+-        keys = tl.load(
+-            k_cache_ptr
+-            + safe_page[None, :] * stride_k_block
+-            + page_offset[None, :] * stride_k_token
+-            + kv_head * stride_k_head
+-            + dim_offsets[:, None],
+-            mask=valid[None, :],
+-            other=0.0,
+-        )
+-        values = tl.load(
+-            v_cache_ptr
+-            + safe_page[:, None] * stride_v_block
+-            + page_offset[:, None] * stride_v_token
+-            + kv_head * stride_v_head
+-            + dim_offsets[None, :],
+-            mask=valid[:, None],
+-            other=0.0,
+-        )
+-        if IS_FP8:
+-            # e4m3 -> Q dtype is exact; keep the QK dot in Q's dtype (an fp8
+-            # QK dot measured slower and less accurate on the NVIDIA port).
+-            keys = keys.to(query.dtype)
+-            # Dequant V to fp16 for the PV dot: P <= 1 (online softmax) so
+-            # fp16 has the range, its wider mantissa is more accurate, and
+-            # the fp8->fp16 upcast with an fp16 PV dot is faster.
+-            values = values.to(tl.float16)
+-        scores = tl.dot(query, keys)
+-        # Scaling scores avoids re-quantizing a scaled query to BF16.
+-        scores *= softmax_scale_log2
+-        scores = tl.where(valid[None, :], scores, -1.0e20)
+-        next_max = tl.maximum(max_value, tl.max(scores, axis=1))
+-        alpha = tl.math.exp2(max_value - next_max)
+-        probabilities = tl.where(
+-            valid[None, :], tl.math.exp2(scores - next_max[:, None]), 0.0
+-        )
+-        accumulator = tl.dot(
+-            probabilities.to(values.dtype),
+-            values,
+-            acc=accumulator * alpha[:, None],
+-        )
+-        normalizer = normalizer * alpha + tl.sum(probabilities, axis=1)
+-        max_value = next_max
++        # A tile whose indices are all -1 leaves the online softmax unchanged: skip it.
++        if tl.max(logical_token, axis=0) >= 0:
++            safe_token = tl.maximum(logical_token, 0)
++            logical_page = safe_token // PAGE_SIZE
++            page_offset = safe_token % PAGE_SIZE
++            valid = (
++                (request >= 0)
++                & (request < num_requests)
++                & (logical_token >= 0)
++                & (logical_page < PAGE_TABLE_WIDTH)
++            )
++            physical_page = tl.load(
++                block_table_ptr
++                + safe_request * stride_table_req
++                + tl.minimum(logical_page, PAGE_TABLE_WIDTH - 1),
++                mask=valid,
++                other=-1,
++            )
++            valid &= (physical_page >= 0) & (physical_page < num_cache_blocks)
++            # physical_page * block stride can overflow int32 for large caches.
++            safe_page = tl.maximum(physical_page, 0).to(tl.int64)
++            keys = tl.load(
++                k_cache_ptr
++                + safe_page[None, :] * stride_k_block
++                + page_offset[None, :] * stride_k_token
++                + kv_head * stride_k_head
++                + dim_offsets[:, None],
++                mask=valid[None, :],
++                other=0.0,
++            )
++            values = tl.load(
++                v_cache_ptr
++                + safe_page[:, None] * stride_v_block
++                + page_offset[:, None] * stride_v_token
++                + kv_head * stride_v_head
++                + dim_offsets[None, :],
++                mask=valid[:, None],
++                other=0.0,
++            )
++            if IS_FP8:
++                # e4m3 -> Q dtype is exact; keep the QK dot in Q's dtype (an fp8
++                # QK dot measured slower and less accurate on the NVIDIA port).
++                keys = keys.to(query.dtype)
++                # Dequant V to fp16 for the PV dot: P <= 1 (online softmax) so
++                # fp16 has the range, its wider mantissa is more accurate, and
++                # the fp8->fp16 upcast with an fp16 PV dot is faster.
++                values = values.to(tl.float16)
++            scores = tl.dot(query, keys)
++            # Scaling scores avoids re-quantizing a scaled query to BF16.
++            scores *= softmax_scale_log2
++            scores = tl.where(valid[None, :], scores, -1.0e20)
++            next_max = tl.maximum(max_value, tl.max(scores, axis=1))
++            alpha = tl.math.exp2(max_value - next_max)
++            probabilities = tl.where(
++                valid[None, :], tl.math.exp2(scores - next_max[:, None]), 0.0
++            )
++            accumulator = tl.dot(
++                probabilities.to(values.dtype),
++                values,
++                acc=accumulator * alpha[:, None],
++            )
++            normalizer = normalizer * alpha + tl.sum(probabilities, axis=1)
++            max_value = next_max
+ 
+     has_values = normalizer > 0
+     normalized_output = tl.where(
+@@ -1353,6 +1355,11 @@
+             block_n = 32
+         elif cdna_version in (3, 4):
+             partial_warps = 1
++    if on_gfx906():
++        # Measured on a MI50 (graph-timed, 1 to 32 rows, 100 and 2600 valid tokens):
++        # narrow tiles, two warps, many splits; fewer splits past 16 rows.
++        block_n, partial_warps = 16, 2
++        target_splits = 64 if q.shape[0] <= 16 else 16
+     # gfx942 and gfx950 have a 64 KiB LDS limit. One software-pipelining
+     # stage keeps the wide TP4 tile within that shared-memory budget.
+     partial_stages = 1 if current_platform.is_rocm() else 2

@@ -1,0 +1,12 @@
+--- a/vllm/model_executor/layers/linear.py
++++ b/vllm/model_executor/layers/linear.py
+@@ -221,6 +221,9 @@
+             dispatch_cpu_unquantized_gemm(layer, remove_weight=True)
+         elif current_platform.is_rocm():
+             layer.weight.data = maybe_pad_weight_avoid_cache_aliasing(layer.weight.data)
++            from vllm.model_executor.layers.gfx906_tiled_gemm import maybe_tile_layer
++
++            maybe_tile_layer(layer)
+         elif self._gemm_impl is cuda_unquantized_gemm:
+             maybe_use_skinny_gemm(layer)
+ 

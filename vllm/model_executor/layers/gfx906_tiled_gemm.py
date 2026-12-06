@@ -22,9 +22,41 @@ _TILE = 256
 
 # (N, K) -> {batch size: (variant, k split)}; batch sizes 1 to 4 need their own entry, larger ones use
 # the entry of the smallest listed size at or above them.
-_PLAN = {(248320, 2048): {4: (19, 1), 8: (1, 2), 16: (10, 1)}, (8192, 2048): {8: (19, 4), 16: (19, 2), 32: (19, 2), 64: (19, 1)}, (4096, 2048): {8: (19, 4), 16: (19, 4)}, (2048, 4096): {4: (19, 8), 8: (19, 8), 16: (19, 8), 32: (19, 4), 64: (19, 2), 128: (19, 2), 256: (19, 1)}, (2048, 2048): {8: (19, 16), 16: (19, 8), 32: (19, 4)}, (8192, 256): {2: (18, 4), 3: (19, 4), 4: (19, 4), 8: (19, 4), 16: (19, 1), 32: (19, 1)}, (256, 8192): {2: (12, 32), 3: (12, 32), 8: (19, 32), 16: (19, 32), 32: (19, 32), 64: (19, 16), 128: (19, 8), 256: (19, 8), 1024: (19, 2)}, (256, 2048): {16: (19, 16), 32: (19, 16), 64: (19, 8), 128: (19, 8), 256: (19, 4), 1024: (19, 2)}, (512, 2048): {8: (19, 16), 16: (19, 16), 32: (19, 8), 64: (19, 8), 128: (19, 4), 256: (19, 2), 1024: (19, 1)}, (2048, 512): {16: (19, 4), 32: (19, 4), 64: (19, 1), 128: (19, 1)}}
+_PLAN = {
+    (64, 2048): {32: (14, 16), 64: (15, 16)},
+    (256, 2048): {16: (19, 16), 32: (19, 16), 64: (19, 8), 128: (19, 8), 256: (19, 4), 1024: (19, 2)},
+    (256, 8192): {2: (12, 32), 3: (12, 32), 8: (19, 32), 16: (19, 32), 32: (19, 32), 64: (19, 16), 128: (19, 8), 256: (19, 8), 1024: (19, 2)},
+    (272, 8192): {8: (19, 32), 16: (19, 32), 32: (19, 16), 64: (1, 16)},
+    (512, 2048): {8: (19, 16), 16: (19, 16), 32: (19, 8), 64: (19, 8), 128: (19, 4), 256: (19, 2), 1024: (19, 1)},
+    (640, 2048): {8: (19, 16), 16: (19, 16), 32: (19, 8), 64: (19, 4)},
+    (1024, 2048): {2: (18, 16), 8: (19, 16), 16: (19, 16), 32: (19, 8), 64: (19, 4)},
+    (2048, 512): {16: (19, 4), 32: (19, 4), 64: (19, 1), 128: (19, 1)},
+    (2048, 2048): {8: (19, 16), 16: (19, 8), 32: (19, 4)},
+    (2048, 4096): {4: (19, 8), 8: (19, 8), 16: (19, 8), 32: (19, 4), 64: (19, 2), 128: (19, 2), 256: (19, 1)},
+    (4096, 2048): {8: (19, 4), 16: (19, 4)},
+    (8192, 256): {2: (18, 4), 3: (19, 4), 4: (19, 4), 8: (19, 4), 16: (19, 1), 32: (19, 1)},
+    (8192, 2048): {8: (19, 4), 16: (19, 2), 32: (19, 2), 64: (19, 1)},
+    (9216, 2048): {8: (19, 2), 16: (19, 2), 64: (19, 2)},
+    (10240, 2048): {8: (19, 2), 16: (19, 2)},
+    (12288, 2048): {8: (19, 2), 16: (19, 1), 64: (19, 2)},
+}
+
+# Weights of at least 8 MiB (not the output head) are not kept in two layouts: the row-major copy
+# is dropped when the layer is loaded and these shapes use the tiled kernel at every batch size
+# up to 64 (best variant per batch size, whether or not it beats the old path, since the old path
+# no longer has the weight). Larger batches rebuild a row-major weight for the call.
+_FULL = {
+    (2048, 2048): {1: (12, 8), 2: (19, 16), 3: (19, 16), 4: (19, 16), 8: (19, 16), 16: (19, 8), 32: (19, 4), 64: (19, 2)},
+    (2048, 4096): {1: (12, 8), 2: (18, 8), 3: (19, 8), 4: (19, 8), 8: (19, 8), 16: (19, 8), 32: (19, 4), 64: (19, 2)},
+    (4096, 2048): {1: (12, 4), 2: (18, 4), 3: (19, 4), 4: (19, 4), 8: (19, 4), 16: (19, 4), 32: (19, 2), 64: (19, 2)},
+    (8192, 2048): {1: (12, 2), 2: (13, 4), 3: (19, 4), 4: (19, 4), 8: (19, 4), 16: (19, 2), 32: (19, 2), 64: (19, 1)},
+    (9216, 2048): {1: (13, 4), 2: (13, 4), 4: (19, 4), 8: (19, 2), 16: (19, 2), 32: (19, 1), 64: (19, 2)},
+    (10240, 2048): {1: (19, 2), 2: (19, 2), 4: (19, 2), 8: (19, 2), 16: (19, 2), 32: (19, 1), 64: (10, 1)},
+    (12288, 2048): {1: (19, 2), 2: (19, 2), 4: (19, 2), 8: (19, 2), 16: (19, 1), 32: (16, 1), 64: (19, 2)},
+}
 
 _lib = None
+_inplace: dict[int, torch.Tensor] = {}
 _copies: dict[int, torch.Tensor] = {}
 
 
@@ -62,9 +94,46 @@ def _tile(weight: torch.Tensor) -> torch.Tensor:
     return w.view(-1, _TILE, k // 8, 8).transpose(1, 2).contiguous()
 
 
-def tiled_gemm(x: torch.Tensor, weight: torch.Tensor):
+def maybe_tile_layer(layer: torch.nn.Module) -> None:
+    """Keep only the tiled layout of a large dense weight (called after the layer is loaded)."""
+    from vllm.platforms.rocm import on_gfx906
+
+    w = layer.weight
+    if not (_ENABLED and on_gfx906() and w.dim() == 2 and w.dtype == torch.float16 and w.is_cuda):
+        return
+    n_rows, k = w.shape
+    if (n_rows, k) not in _FULL or n_rows % _TILE or k % 8 or not w.data.is_contiguous() or _load() is None:
+        return
+    tiled = _tile(w.data)
+    # Same logical shape, one element of storage: any code path that bypasses tiled_gemm would
+    # read garbage, so only layers that are used through the standard linear method come here.
+    stub = torch.empty(1, dtype=w.dtype, device=w.device).expand(n_rows, k)
+    _inplace[stub.data_ptr()] = tiled
+    w.data = stub
+
+
+def _untile(tiled: torch.Tensor, n_rows: int, k: int) -> torch.Tensor:
+    return tiled.view(n_rows // _TILE, k // 8, _TILE, 8).permute(0, 2, 1, 3).reshape(n_rows, k)
+
+
+def _inplace_gemm(x, weight, bias, tiled):
+    n_rows, k = weight.shape
+    n = x.numel() // k
+    sizes = _FULL[(n_rows, k)]
+    entry = next((sizes[s] for s in sizes if s >= n), None)
+    lib = _load()
+    if entry is None or bias is not None or x.dtype != torch.float16:
+        return torch.nn.functional.linear(x, _untile(tiled, n_rows, k), bias)
+    return _launch(lib, x, tiled, entry, n, n_rows, k)
+
+
+def tiled_gemm(x: torch.Tensor, weight: torch.Tensor, bias=None):
     """x @ weight.T through the tiled kernel, or None when the plan does not cover this call."""
-    if not _ENABLED or x.dtype != torch.float16 or weight.dtype != torch.float16:
+    if _inplace:
+        tiled = _inplace.get(weight.data_ptr())
+        if tiled is not None:
+            return _inplace_gemm(x, weight, bias, tiled)
+    if bias is not None or not _ENABLED or x.dtype != torch.float16 or weight.dtype != torch.float16:
         return None
     n_rows, k = weight.shape
     if (n_rows, k) not in _PLAN or k % 8 or not weight.is_contiguous():
@@ -82,6 +151,10 @@ def tiled_gemm(x: torch.Tensor, weight: torch.Tensor):
     lib = _load()
     if entry is None or lib is None:
         return None
+    return _launch(lib, x, tiled, entry, n, n_rows, k)
+
+
+def _launch(lib, x, tiled, entry, n, n_rows, k):
     variant, ksplit = entry
     x2 = x.reshape(n, k)
     if not x2.is_contiguous():
@@ -94,5 +167,5 @@ def tiled_gemm(x: torch.Tensor, weight: torch.Tensor):
         n, n_rows, k, ksplit, variant, torch.cuda.current_stream().cuda_stream,
     )
     if rc:
-        return None
+        raise RuntimeError(f"gemm906_tiled failed with code {rc} for n={n} N={n_rows} K={k}")
     return out.reshape(*x.shape[:-1], n_rows)

@@ -4,10 +4,10 @@
      m = weight.shape[0]
      k = weight.shape[1]
  
-+    if on_gfx906() and bias is None:
++    if on_gfx906():
 +        from vllm.model_executor.layers.gfx906_tiled_gemm import tiled_gemm
 +
-+        tiled = tiled_gemm(x, weight)
++        tiled = tiled_gemm(x, weight, bias)
 +        if tiled is not None:
 +            return tiled
 +
