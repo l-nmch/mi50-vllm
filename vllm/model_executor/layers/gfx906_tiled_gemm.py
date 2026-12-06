@@ -20,8 +20,8 @@ _LIB_PATH = os.environ.get("VLLM_GFX906_TILED_LIB", "/usr/local/lib/gemm906_tile
 _ENABLED = os.environ.get("VLLM_GFX906_TILED_GEMM", "1") == "1"
 _TILE = 256
 
-# (N, K) -> {batch size: (variant, k split)}; a batch size uses the entry of the smallest
-# listed size at or above it.
+# (N, K) -> {batch size: (variant, k split)}; batch sizes 1 to 4 need their own entry, larger ones use
+# the entry of the smallest listed size at or above them.
 _PLAN = {(248320, 2048): {4: (19, 1), 8: (1, 2), 16: (10, 1)}, (8192, 2048): {8: (19, 4), 16: (19, 2), 32: (19, 2), 64: (19, 1)}, (4096, 2048): {8: (19, 4), 16: (19, 4)}, (2048, 4096): {4: (19, 8), 8: (19, 8), 16: (19, 8), 32: (19, 4), 64: (19, 2), 128: (19, 2), 256: (19, 1)}, (2048, 2048): {8: (19, 16), 16: (19, 8), 32: (19, 4)}, (8192, 256): {2: (18, 4), 3: (19, 4), 4: (19, 4), 8: (19, 4), 16: (19, 1), 32: (19, 1)}, (256, 8192): {2: (12, 32), 3: (12, 32), 8: (19, 32), 16: (19, 32), 32: (19, 32), 64: (19, 16), 128: (19, 8), 256: (19, 8), 1024: (19, 2)}, (256, 2048): {16: (19, 16), 32: (19, 16), 64: (19, 8), 128: (19, 8), 256: (19, 4), 1024: (19, 2)}, (512, 2048): {8: (19, 16), 16: (19, 16), 32: (19, 8), 64: (19, 8), 128: (19, 4), 256: (19, 2), 1024: (19, 1)}, (2048, 512): {16: (19, 4), 32: (19, 4), 64: (19, 1), 128: (19, 1)}}
 
 _lib = None
@@ -45,6 +45,8 @@ def _entry(n_rows: int, k: int, n: int):
     sizes = _PLAN.get((n_rows, k))
     if not sizes:
         return None
+    if n <= 4:
+        return sizes.get(n)
     for size in sizes:
         if size >= n:
             return sizes[size]
