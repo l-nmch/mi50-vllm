@@ -65,18 +65,20 @@ def tiled_gemm(x: torch.Tensor, weight: torch.Tensor):
     if not _ENABLED or x.dtype != torch.float16 or weight.dtype != torch.float16:
         return None
     n_rows, k = weight.shape
-    n = x.numel() // k
-    entry = _entry(n_rows, k, n)
-    if entry is None or k % 8 or not weight.is_contiguous():
+    if (n_rows, k) not in _PLAN or k % 8 or not weight.is_contiguous():
         return None
+    # The copy is made on the first call whatever the batch size, so that the memory
+    # profiling run (a large batch) already accounts for it.
     key = weight.data_ptr()
     tiled = _copies.get(key)
     if tiled is None:
         if torch.cuda.is_current_stream_capturing() or _load() is None:
             return None
         tiled = _copies[key] = _tile(weight)
+    n = x.numel() // k
+    entry = _entry(n_rows, k, n)
     lib = _load()
-    if lib is None:
+    if entry is None or lib is None:
         return None
     variant, ksplit = entry
     x2 = x.reshape(n, k)
