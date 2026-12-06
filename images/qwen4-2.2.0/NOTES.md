@@ -33,6 +33,8 @@ Run with `vllm serve /model --config images/qwen4-2.2.0/vllm.perf.yaml` and thes
 | Full graph | 54 | 135 | 144 | 186 | |
 | This image | 73 | 207 | 300 | 457 | 691 |
 
+Graph capture sizes `[1,2,3,4,6,8,12,16,24,32]` (in `vllm.perf.yaml`) avoid padding odd concurrencies up to the next power of two: 6 requests 240 to 247, 12 requests 379 to 399, 24 requests 589 to 605, 32 requests 691 to 713 (small, within a few percent).
+
 With 2.6k-token prompts (shared prefix): 68 at 1 request, 407 at 16, 480 at 32.
 
 ## Measured and rejected

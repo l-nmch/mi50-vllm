@@ -14,6 +14,6 @@ enable-prefix-caching: true
 enable-auto-tool-choice: true
 tool-call-parser: qwen4
 reasoning-parser: qwen4
-compilation-config: '{"cudagraph_capture_sizes":[1,2,4,8,16,32]}'
+compilation-config: '{"cudagraph_capture_sizes":[1,2,3,4,6,8,12,16,24,32]}'
 engram-config: '{"cpu_offload": true}'
 tokenizer: /tok
