@@ -1,0 +1,16 @@
+--- a/vllm/model_executor/layers/utils.py
++++ b/vllm/model_executor/layers/utils.py
+@@ -842,6 +842,13 @@
+     m = weight.shape[0]
+     k = weight.shape[1]
+ 
++    if on_gfx906() and bias is None:
++        from vllm.model_executor.layers.gfx906_tiled_gemm import tiled_gemm
++
++        tiled = tiled_gemm(x, weight)
++        if tiled is not None:
++            return tiled
++
+     cu_count = num_compute_units()
+ 
+     _, fits_wvsplitkrc = wvsplitkrc_dispatch(n, k, m, cu_count)

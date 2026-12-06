@@ -39,6 +39,11 @@ RUN set -eux; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/gptq-moe.patch; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/boot-fixes.patch; \
     patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/skinny-gfx906.patch; \
+    hipcc -O3 --offload-arch=gfx906 -std=c++17 --shared -fPIC /src/csrc/rocm/gfx906_tiled/gemm_tiled_gfx906.cu \
+        -o /usr/local/lib/gemm906_tiled.so; \
+    install -m644 /src/vllm/model_executor/layers/gfx906_tiled_gemm.py \
+        "${_PKG}/vllm/model_executor/layers/gfx906_tiled_gemm.py"; \
+    patch -d "${_PKG}" -p1 --fuzz=0 < /src/images/qwen4-2.2.0/tiled-gemm-gfx906.patch; \
     grep -q "return gfx906 + prioritize_humming" "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
     grep -q "_is_gptq_sym_moe" "${_PKG}/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py"; \
     grep -q "_MOE_KERNEL_OVERRIDE" "${_PKG}/vllm/model_executor/layers/fused_moe/experts/gfx906_w4a16_moe.py"; \
