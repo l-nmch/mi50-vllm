@@ -1,5 +1,5 @@
 --- a/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-06 00:51:31.564768308 +0100
-+++ b/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-06 00:51:31.581110312 +0100
++++ b/vllm/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-06 01:05:59.951879613 +0100
 @@ -333,6 +333,14 @@
      if current_platform.is_xpu():
          return [WNA16MoEBackend.XPU]
@@ -24,6 +24,66 @@
  
  
  # int4 runs as DA8W4 and int8 as DA8W8. The op infers which from the pack factor
+@@ -406,6 +414,45 @@
+     from vllm.model_executor.layers.quantization.auto_gptq import AutoGPTQConfig
+     from vllm.model_executor.layers.quantization.moe_wna16 import MoeWNA16Config
+ 
++    # GPTQ-style checkpoints (AutoGPTQ) use a stored zero-point convention
++    # (and may use activation ordering) which the gfx906 kernel and repack
++    # do not implement: only the AutoAWQ K-first, MoeWNA16 N-first, and
++    # compressed-tensors K-first (symmetric no-zp or asymmetric
++    # pack-quantized) layouts are supported.
++    if (
++        backend == WNA16MoEBackend.GFX906_HIP
++        and isinstance(quant_config, AutoGPTQConfig)
++        and not _is_symmetric_no_zp(quant_config)
++    ):
++        return "GPTQ-style zero-point encoding is not supported"
++    # compressed-tensors asymmetric (stored int32-packed zps): accept only
++    # the pack-quantized contract; anything outside it falls through to
++    # Triton instead of reaching the repack.
++    if backend == WNA16MoEBackend.GFX906_HIP:
++        asym_ct_reason = _gfx906_asym_ct_reason(quant_config)
++        if asym_ct_reason is not None:
++            return asym_ct_reason
++
++    # Symmetric no-zp is the only zero-point-less path the gfx906 kernel
++    # supports; reject the symmetric variants it cannot dequant instead
++    # of letting them reach the repack.
++    if backend == WNA16MoEBackend.GFX906_HIP:
++        no_zp_reason = _gfx906_no_zp_reason(quant_config)
++        if no_zp_reason is not None:
++            return no_zp_reason
++
++    # Shape contract of the gfx906 kernel (it derives group boundaries as
++    # K / groups and packs 8 nibbles per int32 — violations are silent
++    # garbage, so gate them here instead of in the kernel).
++    if backend == WNA16MoEBackend.GFX906_HIP:
++        n = moe_config.intermediate_size_per_partition
++        k = moe_config.hidden_dim
++        group_size = getattr(quant_config, "group_size", None)
++        if n % 8 != 0:
++            return "intermediate size must be a multiple of 8"
++        if group_size is None or (group_size > 0 and k % group_size != 0):
++            return "hidden size must be divisible by the group size"
++
+     if backend == WNA16MoEBackend.ZEN_CPU:
+         if not envs.VLLM_CPU_INT4_W4A8:
+             return "VLLM_CPU_INT4_W4A8=0 disables the dynamic-activation path"
+@@ -2276,6 +2323,13 @@
+             w13_qzeros,
+             w2_qzeros,
+         )
++    elif backend == WNA16MoEBackend.GFX906_HIP:
++        w13_q, w2_q, w13_s, w2_s, w13_zp, w2_zp, _, _, w13_b, w2_b = (
++            _process_weights_gfx906(
++                quant_config, w13, w2, w13_scale, w2_scale, w13_qzeros, w2_qzeros
++            )
++        )
++        return (w13_q, w2_q, w13_s, w2_s, w13_zp, w2_zp, w13_b, w2_b)
+     elif backend in (WNA16MoEBackend.TRITON, WNA16MoEBackend.RDNA3_INT4_INT8):
+         # All inputs arrive in canonical N-first format; view as uint8.
+         w13_uint8 = w13.contiguous().view(torch.uint8)
 --- a/vllm/v1/worker/utils.py	2026-12-06 00:51:31.563620778 +0100
 +++ b/vllm/v1/worker/utils.py	2026-12-06 00:51:31.580480364 +0100
 @@ -685,40 +685,7 @@

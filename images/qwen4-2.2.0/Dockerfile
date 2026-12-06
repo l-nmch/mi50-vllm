@@ -7,7 +7,8 @@
 # and repairing two defects of the published image (boot-fixes.patch):
 #   - _allocate_kv_cache_buffer raises NameError and returns nothing;
 #   - GFX906_HIP is missing from the WNA16 backend priority list, so MoE runs
-#     on the generic Triton kernel.
+#     on the generic Triton kernel; its safety gates and weight processing
+#     dispatch are missing too.
 # One COPY and one RUN: the base is close to the overlay2 layer cap.
 #
 #   docker build -f images/qwen4-2.2.0/Dockerfile -t mi50-vllm:2.2.0-moefix .
