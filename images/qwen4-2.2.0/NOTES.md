@@ -4,20 +4,43 @@ Image recipe, patches and measurements for serving `Qwen4-35B-A3B` (GPTQ int4 ex
 
 ## Build and run
 
+What you need:
+
+- The base image `hermesbradgharrison/mi50-vllm:2.2.0` (see the `BASE` argument of the Dockerfile).
+- Two checkpoints from the Hub: the community `Qwen4-35B-A3B-W4A16-FP8PLE` quantization (about 24 GB, INT4 experts, FP8 PLE table, the rest BF16) and the `Qwen4-35B-A3B-GPTQ-Int4` directory, used only for its tokenizer, chat template and processor files. Check the exact repositories on the Hub before downloading.
+- A 32 GB gfx906 card and about 54 GB of host RAM for the container (the PLE table stays pinned in host memory).
+
+Steps, from the root of this repository:
+
 ```sh
+# 1. Build the image
 docker build -f images/qwen4-2.2.0/Dockerfile -t mi50-vllm:2.2.0-qwen4-head .
+
+# 2. Derive the two config files the image needs (the checkpoints use the qwen4_moe names)
+python3 images/qwen4-2.2.0/make_configs.py "$MODEL_DIR" "$TOKENIZER_DIR" "$CONFIG_DIR"
+
+# 3. Start the server (first boot compiles for several minutes, later boots reuse CACHE_DIR)
+cd images/qwen4-2.2.0
+MODEL_DIR=... TOKENIZER_DIR=... CONFIG_DIR=... CACHE_DIR=... GPU=0 docker compose up -d
 ```
 
-Run with `vllm serve /model --config images/qwen4-2.2.0/vllm.perf.yaml` and these environment variables:
+`make_configs.py` renames the architecture to `Qwen4ExpForConditionalGeneration`, the model types to `qwen4_exp`, and the sparse-attention layers to `qwen_sparse_attention`, and adds the few fields the image reads (`norm_topk_prob`, `number_of_conv_states`, `pad_token_id`, `seed`, the vision rope parameters). Its output was checked to be identical to the files used for every measurement in this note.
+
+[docker-compose.yml](docker-compose.yml) carries these environment variables, and [vllm.perf.yaml](vllm.perf.yaml) carries the server options:
 
 | Variable | Value | Why |
 | --- | --- | --- |
 | `VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH` | `1` | The pinned PLE lookup is a GPU kernel reading host memory, so a full graph is safe. 36 to 54 tok/s at 1 request. |
 | `VLLM_GFX906_GPTQ_MOE` | `1` | gfx906 MoE kernel for the symmetric GPTQ checkpoint. |
 | `VLLM_USE_V2_MODEL_RUNNER` | `1` | |
+| `GFX906_FA_KV_SLOT` | `k16v16` | KV cell packing of the gfx906 attention backend. |
 | `VLLM_GFX906_TILED_GEMM` | `1` (default) | Tiled dense GEMM, see below. |
 
-`gpu-memory-utilization` 0.975 and `max-num-seqs` 32 leave room for 32 concurrent requests (about 5 blocks of 2112 tokens each).
+Notes on the options:
+
+- `gpu-memory-utilization` 0.975 and `max-num-seqs` 32 leave room for 32 concurrent requests (about 5 blocks of 2112 tokens each).
+- Switching `VLLM_GFX906_TILED_GEMM` on or off needs a separate compile cache, because the compiled graph depends on the weight layout.
+- The container memory and swap limits are equal on purpose: the pinned table must never be swapped to disk.
 
 ## What the patches do
 

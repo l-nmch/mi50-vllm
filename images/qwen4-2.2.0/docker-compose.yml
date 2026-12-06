@@ -1,0 +1,63 @@
+# Qwen4-35B-A3B on one gfx906 card. See NOTES.md for the full recipe.
+#
+#   python3 make_configs.py "$MODEL_DIR" "$TOKENIZER_DIR" "$CONFIG_DIR"
+#   MODEL_DIR=... TOKENIZER_DIR=... CONFIG_DIR=... CACHE_DIR=... docker compose up -d
+#
+# MODEL_DIR      the W4A16-FP8PLE checkpoint
+# TOKENIZER_DIR  the GPTQ-Int4 checkpoint directory (tokenizer, chat template, processor files)
+# CONFIG_DIR     output directory of make_configs.py
+# CACHE_DIR      persistent directory for the vLLM, Triton and Inductor compile caches
+#                (the first boot compiles for several minutes, later boots reuse it)
+# GPU            HIP device index of the card (default 0); it needs 32 GB
+services:
+    qwen4:
+        image: ${IMAGE:-mi50-vllm:2.2.0-qwen4-head}
+        container_name: qwen4
+        restart: "no"
+        network_mode: host
+        ipc: host
+        shm_size: 16g
+        # The pinned PLE table (about 20 GB) lives in host memory and must never reach swap:
+        # memory and swap share one limit, so the container is killed instead of swapping.
+        mem_limit: 54g
+        memswap_limit: 54g
+        devices:
+            - /dev/kfd
+            - /dev/dri
+        group_add:
+            - video
+        cap_add:
+            - SYS_NICE
+            - IPC_LOCK
+        security_opt:
+            - seccomp:unconfined
+        ulimits:
+            memlock: -1
+        environment:
+            HIP_VISIBLE_DEVICES: "${GPU:-0}"
+            # Full graph also for decode: the pinned PLE lookup is a GPU kernel reading host memory.
+            VLLM_GFX906_QWEN4_EXP_ALLOW_FULL_CUDAGRAPH: "1"
+            VLLM_USE_BREAKABLE_CUDAGRAPH: "0"
+            VLLM_USE_V2_MODEL_RUNNER: "1"
+            # gfx906 MoE kernel for the symmetric GPTQ checkpoint.
+            VLLM_GFX906_GPTQ_MOE: "1"
+            FLASH_ATTENTION_TRITON_AMD_ENABLE: "TRUE"
+            GFX906_FA_KV_SLOT: "k16v16"
+            TRITON_CACHE_DIR: /root/.triton/cache
+            TORCHINDUCTOR_CACHE_DIR: /root/.cache/torchinductor
+        volumes:
+            - ${MODEL_DIR:?set MODEL_DIR}:/model:ro
+            - ${TOKENIZER_DIR:?set TOKENIZER_DIR}:/tok:ro
+            - ${CONFIG_DIR:?set CONFIG_DIR}/config.model.json:/model/config.json:ro
+            - ${CONFIG_DIR}/config.tokenizer.json:/tok/config.json:ro
+            - ./vllm.perf.yaml:/config/vllm.yaml:ro
+            - ${CACHE_DIR:?set CACHE_DIR}/vllm:/root/.cache/vllm
+            - ${CACHE_DIR}/triton:/root/.triton/cache
+            - ${CACHE_DIR}/inductor:/root/.cache/torchinductor
+        command: ["vllm", "serve", "/model", "--config", "/config/vllm.yaml"]
+        healthcheck:
+            test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+            interval: 30s
+            timeout: 5s
+            retries: 120
+            start_period: 600s
