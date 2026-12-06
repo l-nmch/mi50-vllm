@@ -135,6 +135,10 @@ extern "C" int gemm906_tiled(const void* x, void* xt, const void* wt, void* out,
     VARIANT(17, 1, 8, 8)
     VARIANT(18, 2, 1, 1)
     VARIANT(19, 4, 1, 1)
+    VARIANT(20, 8, 1, 1)
+    VARIANT(21, 16, 1, 1)
+    VARIANT(22, 8, 2, 1)
+    VARIANT(23, 12, 1, 1)
     default: return 2;
   }
   return hipPeekAtLastError() == hipSuccess ? 0 : 3;
