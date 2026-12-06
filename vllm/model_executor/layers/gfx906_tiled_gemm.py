@@ -49,6 +49,12 @@ _FULL = {
     (248320, 2048): {1: (13, 2), 2: (13, 1), 4: (20, 1), 8: (20, 1), 16: (21, 1), 32: (21, 4), 64: (21, 2)},
 }
 
+# (N, K) -> (loads in flight, K split) of the single-token kernel on the tiled layout.
+_GEMV1 = {
+    (2048, 2048): (16, 4), (2048, 4096): (16, 4), (4096, 2048): (16, 2), (8192, 2048): (16, 1),
+    (9216, 2048): (16, 1), (10240, 2048): (16, 1), (12288, 2048): (16, 1), (248320, 2048): (8, 1),
+}
+
 _lib = None
 _inplace: dict[int, torch.Tensor] = {}
 _copies: dict[int, torch.Tensor] = {}
@@ -61,6 +67,8 @@ def _load():
             lib = ctypes.CDLL(_LIB_PATH)
             lib.gemm906_tiled.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 5 + [ctypes.c_void_p]
             lib.gemm906_tiled.restype = ctypes.c_int
+            lib.gemv1_tiled.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int] * 4 + [ctypes.c_void_p]
+            lib.gemv1_tiled.restype = ctypes.c_int
             _lib = lib
         except OSError:
             _ENABLED = False
@@ -113,6 +121,18 @@ def _untile(tiled: torch.Tensor, n_rows: int, k: int) -> torch.Tensor:
 def _inplace_gemm(x, weight, bias, tiled):
     n_rows, k = weight.shape
     n = x.numel() // k
+    if n == 1 and bias is None and x.dtype == torch.float16 and (n_rows, k) in _GEMV1:
+        unroll, ksplit = _GEMV1[(n_rows, k)]
+        x1 = x.reshape(1, k)
+        if not x1.is_contiguous():
+            x1 = x1.contiguous()
+        out = torch.empty(1, n_rows, device=x.device, dtype=torch.float16)
+        part = torch.empty(ksplit * n_rows if ksplit > 1 else 1, device=x.device, dtype=torch.float32)
+        rc = _load().gemv1_tiled(x1.data_ptr(), tiled.data_ptr(), out.data_ptr(), part.data_ptr(), n_rows, k,
+                                 ksplit, unroll, torch.cuda.current_stream().cuda_stream)
+        if rc:
+            raise RuntimeError(f"gemv1_tiled failed with code {rc} for N={n_rows} K={k}")
+        return out.reshape(*x.shape[:-1], n_rows)
     sizes = _FULL[(n_rows, k)]
     entry = next((sizes[s] for s in sizes if s >= n), None)
     lib = _load()

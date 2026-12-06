@@ -143,3 +143,56 @@ extern "C" int gemm906_tiled(const void* x, void* xt, const void* wt, void* out,
   }
   return hipPeekAtLastError() == hipSuccess ? 0 : 3;
 }
+
+// ---- single-token GEMV on the tiled layout: U independent weight loads in flight per lane ----
+// x [K] is read as is (a tile of one token), the weight is tiled in 256-row blocks.
+template <int U, bool PARTIAL>
+__global__ void __launch_bounds__(256)
+    gemv1_kernel(const uint4* __restrict__ x, const uint4* __restrict__ wt, half* __restrict__ out,
+                 float* __restrict__ part, int N, int ksteps, int kchunk) {
+  const int rr = blockIdx.x * 256 + threadIdx.x;
+  const int r = min(rr, N - 1);
+  const uint4* wp = wt + (int64_t)(r / 256) * ksteps * 256 + r % 256;
+  const int k0 = blockIdx.y * kchunk, k1 = min(k0 + kchunk, ksteps);
+  float acc = 0.f;
+  for (int k = k0; k < k1; k += U) {
+    Vec8 w[U];
+#pragma unroll
+    for (int u = 0; u < U; u++) w[u].u = (k + u < k1) ? wp[(int64_t)(k + u) * 256] : make_uint4(0, 0, 0, 0);
+#pragma unroll
+    for (int u = 0; u < U; u++) {
+      Vec8 xv;
+      xv.u = (k + u < k1) ? x[k + u] : make_uint4(0, 0, 0, 0);
+      acc = dot8(w[u], xv, acc);
+    }
+  }
+  if (rr >= N) return;
+  if (PARTIAL) part[(int64_t)blockIdx.y * N + rr] = acc;
+  else out[rr] = __float2half_rn(acc);
+}
+
+template <int U>
+static void run_gemv1(const void* x, const void* wt, void* out, float* part, int N, int K, int ksplit, hipStream_t s) {
+  const int ksteps = K / 8, kchunk = (ksteps + ksplit - 1) / ksplit;
+  const dim3 grid((N + 255) / 256, ksplit);
+  if (ksplit == 1) {
+    gemv1_kernel<U, false><<<grid, 256, 0, s>>>((const uint4*)x, (const uint4*)wt, (half*)out, part, N, ksteps, kchunk);
+  } else {
+    gemv1_kernel<U, true><<<grid, 256, 0, s>>>((const uint4*)x, (const uint4*)wt, (half*)out, part, N, ksteps, kchunk);
+    reduce_kernel<<<(N + 255) / 256, 256, 0, s>>>(part, (half*)out, N, ksplit);
+  }
+}
+
+extern "C" int gemv1_tiled(const void* x, const void* wt, void* out, float* part, int N, int K, int ksplit, int U,
+                           void* stream) {
+  if (K % 8) return 1;
+  hipStream_t s = (hipStream_t)stream;
+  switch (U) {
+    case 2: run_gemv1<2>(x, wt, out, part, N, K, ksplit, s); break;
+    case 4: run_gemv1<4>(x, wt, out, part, N, K, ksplit, s); break;
+    case 8: run_gemv1<8>(x, wt, out, part, N, K, ksplit, s); break;
+    case 16: run_gemv1<16>(x, wt, out, part, N, K, ksplit, s); break;
+    default: return 2;
+  }
+  return hipPeekAtLastError() == hipSuccess ? 0 : 3;
+}
