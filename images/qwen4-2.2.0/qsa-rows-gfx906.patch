@@ -1,0 +1,11 @@
+--- a/vllm/models/qwen4_exp/amd/ops/qsa.py	2026-12-06 06:34:43.158906824 +0100
++++ b/vllm/models/qwen4_exp/amd/ops/qsa.py	2026-12-06 06:34:43.160323882 +0100
+@@ -819,7 +819,7 @@
+     if (
+         single_row_decode
+         and q.shape[0] <= _QSA_ROWS_KERNEL_MAX_ROWS
+-        and get_cdna_version() == 3
++        and (get_cdna_version() == 3 or current_platform.is_rocm())
+     ):
+         # Rows from different requests share no keys, so a 16-row tl.dot tile is
+         # mostly padding.
