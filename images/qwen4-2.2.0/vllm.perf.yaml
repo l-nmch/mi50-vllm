@@ -9,7 +9,7 @@ mamba-ssm-cache-dtype: float32
 gpu-memory-utilization: 0.975
 max-model-len: 131072
 max-num-seqs: 32
-max-num-batched-tokens: 2048
+max-num-batched-tokens: 1024
 enable-prefix-caching: true
 enable-auto-tool-choice: true
 tool-call-parser: qwen4
