@@ -35,6 +35,8 @@ Run with `vllm serve /model --config images/qwen4-2.2.0/vllm.perf.yaml` and thes
 
 Graph capture sizes `[1,2,3,4,6,8,12,16,24,32]` (in `vllm.perf.yaml`) avoid padding odd concurrencies up to the next power of two: 6 requests 240 to 247, 12 requests 379 to 399, 24 requests 589 to 605, 32 requests 691 to 713 (small, within a few percent).
 
+Prefill of a 31k-token prompt: 754 tok/s with `max-num-batched-tokens` 1024, 792 with 2048 (decode unchanged, KV 4.43 to 4.34 GiB), so 2048 is the setting in `vllm.perf.yaml`.
+
 With 2.6k-token prompts (shared prefix): 68 at 1 request, 407 at 16, 480 at 32.
 
 ## Measured and rejected
