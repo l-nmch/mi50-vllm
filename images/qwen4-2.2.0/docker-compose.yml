@@ -8,6 +8,7 @@
 # CONFIG_DIR     output directory of make_configs.py
 # CACHE_DIR      persistent directory for the vLLM, Triton and Inductor compile caches
 #                (the first boot compiles for several minutes, later boots reuse it)
+#                and the KV offload file (create CACHE_DIR/kvcache, about 30 GB at most)
 # GPU            HIP device index of the card (default 0); it needs 32 GB
 services:
     qwen4:
@@ -43,6 +44,8 @@ services:
             VLLM_GFX906_GPTQ_MOE: "1"
             FLASH_ATTENTION_TRITON_AMD_ENABLE: "TRUE"
             GFX906_FA_KV_SLOT: "k16v16"
+            # Evicted KV blocks go to disk instead of being recomputed (kv-transfer-config in vllm.perf.yaml).
+            VLLM_USE_SIMPLE_KV_OFFLOAD: "1"
             TRITON_CACHE_DIR: /root/.triton/cache
             TORCHINDUCTOR_CACHE_DIR: /root/.cache/torchinductor
         volumes:
@@ -54,6 +57,7 @@ services:
             - ${CACHE_DIR:?set CACHE_DIR}/vllm:/root/.cache/vllm
             - ${CACHE_DIR}/triton:/root/.triton/cache
             - ${CACHE_DIR}/inductor:/root/.cache/torchinductor
+            - ${CACHE_DIR}/kvcache:/kvcache
         command: ["vllm", "serve", "/model", "--config", "/config/vllm.yaml"]
         healthcheck:
             test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]

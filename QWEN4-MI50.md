@@ -51,7 +51,17 @@ Prefix caching works once the shared prefix is longer than one cache block (2112
 | 5952 | 7.6 s | 2.35 s | 4224 |
 | 11873 | 15.7 s | 1.93 s | 10560 |
 
-The earlier figure of 0.3 % hits came from few-shot prompts shorter than one block. Behaviour under heavy load, where blocks are evicted, was not measured.
+The earlier figure of 0.3 % hits came from few-shot prompts shorter than one block.
+
+With the GPU cache full, evicted blocks are kept by the simple KV offload connector (disk backend, 30 GB, `kv-transfer-config` in `vllm.perf.yaml`). One 11.9k-token prefix, then 40 other prompts of the same size (476k tokens, more than the 357k-token GPU cache), then the same prefix again:
+
+| Step | Time to first token |
+| --- | --- |
+| Cold | 15.84 s |
+| Same prefix, still in the GPU cache | 1.93 s |
+| Same prefix after eviction, reloaded from disk (5 blocks, 10 560 tokens) | 3.56 s |
+
+Without the offload the third line would be a full recomputation, 15.8 s. Saving every block while prefilling did not slow prefill down (476k tokens at 747 tokens/s, against about 750). Reloading is slower than the copy bandwidth suggests: about 1.6 s for 5 blocks of roughly 33 MB, measured with the file on the container's own filesystem. The offload store is a buffer for the running server, not a cache that survives a restart: the block index lives in the server's memory (this follows from the connector design and was not tested).
 
 ## Accuracy
 

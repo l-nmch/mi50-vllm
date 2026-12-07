@@ -17,3 +17,5 @@ reasoning-parser: qwen4
 compilation-config: '{"cudagraph_capture_sizes":[1,2,3,4,6,8,12,16,24,32]}'
 engram-config: '{"cpu_offload": true}'
 tokenizer: /tok
+kv-transfer-config: |
+    {"kv_connector":"SimpleCPUOffloadConnector","kv_role":"kv_both","kv_connector_extra_config":{"kv_offload_backend":"disk","disk_path":"/kvcache/kv","disk_capacity_bytes":32212254720,"cpu_bytes_to_use":2147483648}}

@@ -76,6 +76,18 @@ With 2.6k-token prompts (shared prefix): 68 at 1 request, 407 at 16, 480 at 32.
 
 Ablation inside the real full graph (replace a module by identity), milliseconds per step at 1 / 16 / 32 requests before the last rounds of tuning: MoE 4 / 13 / n.a., GDN 4.8 / 9.8 / 16.6, QSA 2 / 3 / 2, everything else about 5 / 10 / 13. The MoE kernel is 2.1 to 2.7 times above its bandwidth floor at 16 tokens and the GDN recurrence is near the fp32 state floor. The remaining levers are a faster int4 MoE kernel and fewer small kernels per layer.
 
+## Host memory taken by the PLE table
+
+The FP8 PLE table is 19.1 GiB in the checkpoint (the BF16 variant is 38.1 GiB), but the engine process holds a single 32.0 GiB shared mapping for it. PyTorch's pinned host allocator rounds every allocation up to the next power of two, and the table is allocated with `torch.empty(..., pin_memory=True)`. Measured with small allocations in a throwaway container: 1.0 GiB requested gives +1.0 GiB resident, 2.5 and 3.0 GiB both give +4.0 GiB, and `pinned_use_cuda_host_register:True` does not change that. Allocating normally and then pinning the exact size with `cudaHostRegister` gives +2.50 GiB for 2.5 GiB, so about 12.9 GiB of the container's 54 GiB limit is rounding waste. Not done: changing the allocation in `Qwen4ExpPLEPinnedHostEmbedding` and checking that the lookup kernel still reads the registered memory. The BF16 table would round from 38.1 GiB to 64 GiB.
+
+## KV offload to disk
+
+`vllm.perf.yaml` enables `SimpleCPUOffloadConnector` with the disk backend (`kv_offload_backend: disk`, 30 GB, 2 GB of host staging) and the compose file sets `VLLM_USE_SIMPLE_KV_OFFLOAD=1` and mounts `${CACHE_DIR}/kvcache` at `/kvcache`. Blocks evicted from the GPU cache are written as they are computed and read back on a prefix hit; the model's state blocks (gated delta net) are handled by the connector. Measurements are in [QWEN4-MI50.md](../../QWEN4-MI50.md): a 11.9k-token prefix evicted by 476k tokens of other prompts comes back in 3.6 s instead of 15.8 s, with no visible prefill slowdown.
+
+- The backend writes `disk_path` plus `.rank_0`: with `disk_path: /kvcache` the file is `/kvcache.rank_0`, inside the container layer and not in the mounted directory. Use `/kvcache/kv` so the file lands in the mount.
+- The file is sparse (30 GB allocated, 7.9 GB used after 40 prompts of 11.9k tokens).
+- Not tested: reuse of the file after a restart, and the offload with several clients competing for the GPU cache.
+
 ## Where the prefill time goes
 
 Share of a 1024-token prefill chunk on a 31k-token prompt (Triton kernels timed from inside the engine; the rest from isolated kernel benchmarks): sparse attention (QSA scoring, split-k, merge) about 32 %, dense GEMM about 25 % (inferred: about 1.4 B dense weights, rocBLAS at 9 to 17 TFLOPS), int4 MoE about 17 to 20 % (45 % of a practical 20 TFLOPS), gated delta net about 10 %, the rest 10 to 15 %.
