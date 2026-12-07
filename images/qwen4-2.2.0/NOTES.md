@@ -95,8 +95,17 @@ Share of a 1024-token prefill chunk on a 31k-token prompt (Triton kernels timed 
 Levers measured on isolated kernels, none shipped:
 
 - Sparse split-k kernel at 1024 rows: the best configuration (block 16, 2 warps, 1 split) takes 26.3 ms against 29.1 ms for the shipped one, about 2 % of a 31k prefill. One or four warps are 40 to 60 % slower.
-- The same kernel on an fp16 cache takes 16.7 ms against 26.0 ms: the software fp8 to fp16 conversion costs about a third of it. The rest is gather and small-tile dot products, so a faster conversion gives at most 1.5x on this kernel, about 6 % of a 31k prefill.
+- The same kernel on an fp16 cache takes 16.7 ms against 26.0 ms: the software fp8 to fp16 conversion costs about a third of it. The rest is gather and small-tile dot products, so a faster conversion gives at most 1.5x on this kernel, about 6 % of a 31k prefill. This lever is now shipped, see "FP8 to fp16 conversion by bit arithmetic" below.
 - A custom dense GEMM or MoE kernel could save about 5 to 6 % each at best.
+
+## FP8 to fp16 conversion by bit arithmetic
+
+`qsa-fp8-bits-gfx906.patch` replaces the software fp8 (e4m3fn) to fp16 conversion that Triton emits on gfx906 in two kernels of `qsa.py`. An e4m3 byte `b` becomes the fp16 bit pattern `((b & 0x7F) << 7) | ((b & 0x80) << 8)`, which is exactly the value times 2^-8 (the exponent bias differs by 8 and the subnormals line up, so no value is rounded). The factor 256 is folded into something that is already multiplied: the query for the keys of the sparse kernel, the accumulator for its values, and the score scale of the MQA scoring kernel. Active only for an fp8 cache on gfx906 with fp16 activations (`FP8_BITS`); other cases keep the original path.
+
+- The launcher also uses fewer splits for prefill chunks: 64 up to 16 rows (unchanged), 16 up to 128 rows, 4 up to 384 rows, 1 above (measured on 256 to 1024 rows). Decode, at 32 rows or fewer, keeps the earlier split counts.
+- Isolated kernels on the idle 16 GB card, 1024 rows: the sparse kernel goes from 28.9 and 26.0 ms to 20.5 and 17.8 ms (about -30 to -38 %, L=4096 and L=31000); the outputs are identical to the old path on the tested shapes. The MQA scoring kernel gains about 15 % (largest difference 1.2e-07 on the visible columns).
+- On the server (chunk 512): a 19.7k-token prompt prefills at 770 tok/s against about 720 before; with eight streams decoding the longest gap between tokens is 695 ms against 740 ms, and the prefill runs at 735 tok/s alongside them; decode at 1 and 16 requests is unchanged (72.8 and 458 tok/s); GSM8K on 100 questions gives 96 %.
+- Not done, because there is nothing to gain: the INT4 expert kernel already converts with the `0x6400` magic-number trick, dense weights are converted once at load, and the gated delta net state is fp32.
 
 ## Benchmark scripts
 

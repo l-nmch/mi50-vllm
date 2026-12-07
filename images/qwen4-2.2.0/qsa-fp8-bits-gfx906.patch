@@ -1,0 +1,125 @@
+--- a/vllm/models/qwen4_exp/amd/ops/qsa.py	2026-12-08 00:06:53.392304009 +0100
++++ b/vllm/models/qwen4_exp/amd/ops/qsa.py	2026-12-08 00:07:11.476175097 +0100
+@@ -83,6 +83,7 @@
+     BLOCK_D: tl.constexpr,
+     COMPRESS_RATIO: tl.constexpr,
+     UPCAST_FP8: tl.constexpr,
++    FP8_BITS: tl.constexpr = False,
+ ) -> None:
+     rows = tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)
+     row_valid = rows < num_rows
+@@ -141,6 +142,11 @@
+             keys = tl.trans(keys)
+             if UPCAST_FP8:
+                 keys = keys.to(tl.bfloat16)
++            elif FP8_BITS:
++                keys_u = keys.to(tl.uint8, bitcast=True).to(tl.uint16)
++                keys = ((((keys_u & 0x7F) << 7) | ((keys_u & 0x80) << 8))).to(
++                    tl.float16, bitcast=True
++                )
+             else:
+                 keys = keys.to(q_ptr.dtype.element_ty)
+             request_score = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+@@ -171,7 +177,10 @@
+             axis=0,
+         )
+ 
+-    score /= score_divisor
++    if FP8_BITS:
++        score *= 256.0 / score_divisor
++    else:
++        score /= score_divisor
+     tl.store(
+         logits_ptr + rows[:, None] * stride_logits_row + columns[None, :],
+         tl.where(valid, score, -float("inf")),
+@@ -384,6 +393,7 @@
+     BLOCK_M: tl.constexpr,
+     BLOCK_N: tl.constexpr,
+     IS_FP8: tl.constexpr,
++    FP8_BITS: tl.constexpr = False,
+ ) -> None:
+     row = tl.program_id(0)
+     kv_head = tl.program_id(1)
+@@ -404,6 +414,11 @@
+         other=0.0,
+     )
+ 
++    if FP8_BITS:
++        # e4m3 bytes are reinterpreted as fp16 (exact, scaled by 2**-8); the factor is
++        # folded into the query here and into the accumulator before normalization.
++        query = (query.to(tl.float32) * 256.0).to(query.dtype)
++
+     max_value = tl.full((BLOCK_M,), -1.0e20, dtype=tl.float32)
+     normalizer = tl.zeros((BLOCK_M,), dtype=tl.float32)
+     accumulator = tl.zeros((BLOCK_M, HEAD_DIM), dtype=tl.float32)
+@@ -461,11 +476,23 @@
+             if IS_FP8:
+                 # e4m3 -> Q dtype is exact; keep the QK dot in Q's dtype (an fp8
+                 # QK dot measured slower and less accurate on the NVIDIA port).
+-                keys = keys.to(query.dtype)
++                if FP8_BITS:
++                    keys_u = keys.to(tl.uint8, bitcast=True).to(tl.uint16)
++                    keys = ((((keys_u & 0x7F) << 7) | ((keys_u & 0x80) << 8))).to(
++                        tl.float16, bitcast=True
++                    )
++                else:
++                    keys = keys.to(query.dtype)
+                 # Dequant V to fp16 for the PV dot: P <= 1 (online softmax) so
+                 # fp16 has the range, its wider mantissa is more accurate, and
+                 # the fp8->fp16 upcast with an fp16 PV dot is faster.
+-                values = values.to(tl.float16)
++                if FP8_BITS:
++                    values_u = values.to(tl.uint8, bitcast=True).to(tl.uint16)
++                    values = ((((values_u & 0x7F) << 7) | ((values_u & 0x80) << 8))).to(
++                        tl.float16, bitcast=True
++                    )
++                else:
++                    values = values.to(tl.float16)
+             scores = tl.dot(query, keys)
+             # Scaling scores avoids re-quantizing a scaled query to BF16.
+             scores *= softmax_scale_log2
+@@ -483,6 +510,8 @@
+             normalizer = normalizer * alpha + tl.sum(probabilities, axis=1)
+             max_value = next_max
+ 
++    if FP8_BITS:
++        accumulator = accumulator * 256.0
+     has_values = normalizer > 0
+     normalized_output = tl.where(
+         has_values[:, None],
+@@ -894,6 +923,11 @@
+         UPCAST_FP8=(
+             q.dtype == current_platform.fp8_dtype() and get_cdna_version() != 3
+         ),
++        FP8_BITS=(
++            on_gfx906()
++            and k_cache.dtype == torch.float8_e4m3fn
++            and q.dtype == torch.float16
++        ),
+         num_warps=4,
+     )
+     return logits, visible_blocks
+@@ -1359,7 +1393,10 @@
+         # Measured on a MI50 (graph-timed, 1 to 32 rows, 100 and 2600 valid tokens):
+         # narrow tiles, two warps, many splits; fewer splits past 16 rows.
+         block_n, partial_warps = 16, 2
+-        target_splits = 64 if q.shape[0] <= 16 else 16
++        # Prefill chunks: fewer splits as the row count grows (measured with 256 to 1024
++        # rows: 4 splits at 256, one split from 512).
++        rows = q.shape[0]
++        target_splits = 64 if rows <= 16 else 16 if rows <= 128 else 4 if rows <= 384 else 1
+     # gfx942 and gfx950 have a 64 KiB LDS limit. One software-pipelining
+     # stage keeps the wide TP4 tile within that shared-memory budget.
+     partial_stages = 1 if current_platform.is_rocm() else 2
+@@ -1422,6 +1459,11 @@
+         BLOCK_M=block_m,
+         BLOCK_N=block_n,
+         IS_FP8=is_fp8,
++        FP8_BITS=(
++            on_gfx906()
++            and k_cache.dtype == torch.float8_e4m3fn
++            and q.dtype == torch.float16
++        ),
+         num_warps=partial_warps,
+         num_stages=partial_stages,
+     )
