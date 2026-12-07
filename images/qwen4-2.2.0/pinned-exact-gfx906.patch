@@ -1,0 +1,28 @@
+--- a/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-07 23:37:04.393445718 +0100
++++ b/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-07 23:37:06.039449861 +0100
+@@ -706,7 +706,24 @@
+         embedding_dim: int,
+         dtype: torch.dtype,
+     ) -> torch.Tensor:
+-        """Allocate the complete PLE weight directly in pinned CPU memory."""
++        """Allocate the complete PLE weight in page-locked CPU memory of its exact size.
++
++        ``pin_memory=True`` goes through the caching host allocator, which rounds the
++        size up to the next power of two (a 19.1 GiB table becomes 32 GiB resident).
++        A plain allocation page-locked with ``cudaHostRegister`` keeps the exact size.
++        """
++        weight = torch.empty(num_embeddings, embedding_dim, dtype=dtype, device="cpu")
++        cudart = torch.cuda.cudart()
++        # 3 = cudaHostRegisterPortable | cudaHostRegisterMapped
++        status = cudart.cudaHostRegister(
++            weight.data_ptr(), weight.numel() * weight.element_size(), 3
++        )
++        if status == cudart.cudaError.success and weight.is_pinned():
++            return weight
++        logger.warning(
++            "cudaHostRegister of the PLE table failed (%s); using pin_memory=True",
++            status,
++        )
+         return torch.empty(
+             num_embeddings,
+             embedding_dim,
