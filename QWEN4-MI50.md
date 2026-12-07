@@ -6,7 +6,7 @@ This note records what the `feat/qwen4-gfx906` work brings for one model on one 
 
 - Model: `Qwen/Qwen4-35B-A3B`, a mixture of experts with 3 B active parameters (30 gated-delta-net layers, 10 sparse-attention layers, 256 experts with 8 active).
 - Checkpoint: `Qwen4-35B-A3B-W4A16-FP8PLE`, a community quantization of that model. The routed experts are INT4 (group size 32, symmetric, compressed-tensors). The n-gram (PLE) table is FP8, taken byte for byte from Qwen's own FP8 release. Everything else is BF16.
-- Serving: one 32 GB MI50 (gfx906), `dtype float16`, FP8 KV cache, FP32 recurrent state, full CUDA graph, 32 concurrent requests, prefill chunks of 1024 tokens.
+- Serving: one 32 GB MI50 (gfx906), `dtype float16`, FP8 KV cache, FP32 recurrent state, full CUDA graph, 32 concurrent requests, prefill chunks of 512 tokens.
 
 ## What the fork adds
 
@@ -26,8 +26,32 @@ Other measurements:
 
 - 32 simultaneous requests with distinct prompts of about 6k tokens all complete without error.
 - With 2.6k-token prompts sharing a prefix: 68 tokens/s at one request, 407 at 16, 480 at 32.
-- Prefill of a 31k-token prompt: about 750 tokens/s.
-- Prefix caching has almost no effect on this hybrid model (0.3 % hits on repeated few-shot prompts).
+- The decode figures above were measured with prefill chunks of 1024 tokens. Decode-only steps do not depend on the chunk size, but the table was not repeated at 512.
+
+## Prefill and time to first token
+
+Measured with chunks of 512 tokens (`llama-benchy`, concurrency 1 to 8, three runs after a warm-up, no failures).
+
+| Prompt tokens | Prefill, tokens/s (whole server) | Time to first token at 1 request | At 8 simultaneous requests |
+| --- | --- | --- | --- |
+| 512 | 880 to 915 | 0.55 s | 2.9 s |
+| 2048 | 850 to 875 | 2.2 s | 10.1 s |
+| 8192 | 750 to 775 | 9.8 s | 44.4 s |
+
+- Prefill is compute bound and its rate does not depend on the number of requests, so the time to first token of simultaneous requests is a queue: with eight 8192-token prompts the mean is 44 s, which matches the arithmetic (eight prefills of 10.6 s, mean position 4.5).
+- Decode at one request stays at 65 to 69 tokens/s from 512 to 8192 tokens of context.
+- Chunk size is a trade-off between prefill rate and how long running streams are held up by a prefill step. With eight streams decoding and a 19.7k-token prompt arriving: longest gap between tokens 1.34 s at 1024 and 0.74 s at 512; prefill 756 tokens/s at 1024 and about 720 at 512. The smaller chunk also halves the chunk-proportional allocation, and the KV cache grows from 336k to 357k tokens.
+- Not measured at 512: the 32-request stress test that passed at 1024 (the largest allocation at 512 is half of the one that passed, which is an argument, not a measurement).
+
+Prefix caching works once the shared prefix is longer than one cache block (2112 tokens, only whole blocks are reused). One request at a time, same prefix with a different question:
+
+| Prompt tokens | Cold | Same prefix | Reused tokens |
+| --- | --- | --- | --- |
+| 2979 | 3.6 s | 1.17 s | 2112 |
+| 5952 | 7.6 s | 2.35 s | 4224 |
+| 11873 | 15.7 s | 1.93 s | 10560 |
+
+The earlier figure of 0.3 % hits came from few-shot prompts shorter than one block. Behaviour under heavy load, where blocks are evicted, was not measured.
 
 ## Accuracy
 

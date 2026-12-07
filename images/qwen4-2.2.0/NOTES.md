@@ -58,7 +58,7 @@ Notes on the options:
 
 Graph capture sizes `[1,2,3,4,6,8,12,16,24,32]` (in `vllm.perf.yaml`) avoid padding odd concurrencies up to the next power of two: 6 requests 240 to 247, 12 requests 379 to 399, 24 requests 589 to 605, 32 requests 691 to 713 (small, within a few percent).
 
-Prefill of a 31k-token prompt: 754 tok/s with `max-num-batched-tokens` 1024, 792 with 2048, 826 with 4096. Larger chunks are not safe at `gpu-memory-utilization` 0.975: with 4096, 32 running requests with 2.6k-token prompts used 99 % of the KV cache and a 1.06 GB allocation (4096 tokens x 259072 bytes, proportional to the chunk size) failed with about 750 MB free, which killed the engine. The setting stays at 1024, the value that passed the same test.
+Prefill of a 31k-token prompt: 754 tok/s with `max-num-batched-tokens` 1024, 792 with 2048, 826 with 4096. The shipped setting is now 512 (about 720 tok/s): with eight streams decoding while a 19.7k-token prompt is prefilled, the longest gap between tokens drops from 1.34 s to 0.74 s, because every decode token waits for the current prefill step. Prefill throughput, time to first token and prefix caching measurements are in [QWEN4-MI50.md](../../QWEN4-MI50.md). Larger chunks are not safe at `gpu-memory-utilization` 0.975: with 4096, 32 running requests with 2.6k-token prompts used 99 % of the KV cache and a 1.06 GB allocation (4096 tokens x 259072 bytes, proportional to the chunk size) failed with about 750 MB free, which killed the engine. 1024 is the largest value that passed that test; 512 was not put through it.
 
 With 2.6k-token prompts (shared prefix): 68 at 1 request, 407 at 16, 480 at 32.
 
@@ -76,6 +76,16 @@ With 2.6k-token prompts (shared prefix): 68 at 1 request, 407 at 16, 480 at 32.
 
 Ablation inside the real full graph (replace a module by identity), milliseconds per step at 1 / 16 / 32 requests before the last rounds of tuning: MoE 4 / 13 / n.a., GDN 4.8 / 9.8 / 16.6, QSA 2 / 3 / 2, everything else about 5 / 10 / 13. The MoE kernel is 2.1 to 2.7 times above its bandwidth floor at 16 tokens and the GDN recurrence is near the fp32 state floor. The remaining levers are a faster int4 MoE kernel and fewer small kernels per layer.
 
+## Where the prefill time goes
+
+Share of a 1024-token prefill chunk on a 31k-token prompt (Triton kernels timed from inside the engine; the rest from isolated kernel benchmarks): sparse attention (QSA scoring, split-k, merge) about 32 %, dense GEMM about 25 % (inferred: about 1.4 B dense weights, rocBLAS at 9 to 17 TFLOPS), int4 MoE about 17 to 20 % (45 % of a practical 20 TFLOPS), gated delta net about 10 %, the rest 10 to 15 %.
+
+Levers measured on isolated kernels, none shipped:
+
+- Sparse split-k kernel at 1024 rows: the best configuration (block 16, 2 warps, 1 split) takes 26.3 ms against 29.1 ms for the shipped one, about 2 % of a 31k prefill. One or four warps are 40 to 60 % slower.
+- The same kernel on an fp16 cache takes 16.7 ms against 26.0 ms: the software fp8 to fp16 conversion costs about a third of it. The rest is gather and small-tile dot products, so a faster conversion gives at most 1.5x on this kernel, about 6 % of a 31k prefill.
+- A custom dense GEMM or MoE kernel could save about 5 to 6 % each at best.
+
 ## Benchmark scripts
 
-`bench/bench.py` measures steady-state decode (use the 200-token line of each pair), `bench/bench_ctx.py` adds prompt padding, `bench/quality.py` compares decode and prefill logprobs.
+`bench/bench.py` measures steady-state decode (use the 200-token line of each pair), `bench/bench_ctx.py` adds prompt padding, `bench/quality.py` compares decode and prefill logprobs. `bench/stall.py` starts several decode streams, injects one long prompt and reports how long the streams are held up, and `bench/prefix_test.py` measures prefix-cache hits and time to first token (run both on the machine hosting the server).
