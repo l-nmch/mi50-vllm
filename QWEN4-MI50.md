@@ -41,7 +41,8 @@ Measured with chunks of 512 tokens (`llama-benchy`, concurrency 1 to 8, three ru
 - Prefill is compute bound and its rate does not depend on the number of requests, so the time to first token of simultaneous requests is a queue: with eight 8192-token prompts the mean is 44 s, which matches the arithmetic (eight prefills of 10.6 s, mean position 4.5).
 - Decode at one request stays at 65 to 69 tokens/s from 512 to 8192 tokens of context.
 - Chunk size is a trade-off between prefill rate and how long running streams are held up by a prefill step. With eight streams decoding and a 19.7k-token prompt arriving: longest gap between tokens 1.34 s at 1024 and 0.74 s at 512; prefill 756 tokens/s at 1024 and about 720 at 512. The smaller chunk also halves the chunk-proportional allocation, and the KV cache grows from 336k to 357k tokens.
-- Not measured at 512: the 32-request stress test that passed at 1024 (the largest allocation at 512 is half of the one that passed, which is an argument, not a measurement).
+- The 32-request stress test also passes at 512: 32 distinct prompts of about 6k tokens complete in 310 s, no error, no preemption.
+- With the fp8 to fp16 bit conversion in the sparse-attention kernels (`qsa-fp8-bits-gfx906.patch`), a 19.7k-token prompt prefills at about 775 tokens/s at chunk 512 (720 before) and 850 at chunk 1024; decode is unchanged.
 
 Prefix caching works once the shared prefix is longer than one cache block (2112 tokens, only whole blocks are reused). One request at a time, same prefix with a different question:
 
@@ -61,7 +62,7 @@ With the GPU cache full, evicted blocks are kept by the simple KV offload connec
 | Same prefix, still in the GPU cache | 1.93 s |
 | Same prefix after eviction, reloaded from disk (5 blocks, 10 560 tokens) | 3.56 s |
 
-Without the offload the third line would be a full recomputation, 15.8 s. Saving every block while prefilling did not slow prefill down (476k tokens at 747 tokens/s, against about 750). Reloading is slower than the copy bandwidth suggests: about 1.6 s for 5 blocks of roughly 33 MB, measured with the file on the container's own filesystem. The offload store is a buffer for the running server, not a cache that survives a restart: the block index lives in the server's memory (this follows from the connector design and was not tested).
+Without the offload the third line would be a full recomputation, 15.8 s. Saving every block while prefilling did not slow prefill down (476k tokens at 747 tokens/s, against about 750). Reloading from the container's own (hard disk) filesystem took 3.56 s; with the file on the NVMe mount the same test gives 1.90 s against 1.82 s for a hit in the GPU cache, so the reload is no longer visible. The offload store is a buffer for the running server, not a cache that survives a restart: the block index lives in the server's memory (this follows from the connector design and was not tested).
 
 ## Accuracy
 
