@@ -77,6 +77,7 @@ Same questions for every configuration, greedy decoding. GSM8K is 8-shot chain o
 | This fork (tiled kernels, FP8 KV cache) | 91.25 % | 83.04 % |
 | Tiled GEMM switched off | 92.25 % | 83.33 % |
 | FP16 KV cache | 89.50 % | 81.87 % |
+| This fork, current image (bit conversion, exact PLE pinning, disk KV offload, chunk 512) | 90.75 % | 82.75 % |
 
 Question by question, the tiled kernels and the stock path give the same verdict on 372 of 400 GSM8K questions and on 335 of 342 MMLU questions, and the differences go both ways. The FP8 KV cache is not worse than FP16 beyond the measurement noise (about 1.5 to 2 points on 400 questions). Decode-versus-prefill log-probability gaps stay around 0.03 nat from 1 to 32 requests, and needle recall is 4 out of 4 up to 55k tokens.
 
