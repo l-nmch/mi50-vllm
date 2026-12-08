@@ -64,6 +64,10 @@ With the GPU cache full, evicted blocks are kept by the simple KV offload connec
 
 Without the offload the third line would be a full recomputation, 15.8 s. Saving every block while prefilling did not slow prefill down (476k tokens at 747 tokens/s, against about 750). Reloading from the container's own (hard disk) filesystem took 3.56 s; with the file on the NVMe mount the same test gives 1.90 s against 1.82 s for a hit in the GPU cache, so the reload is no longer visible. The offload store is a buffer for the running server, not a cache that survives a restart: the block index lives in the server's memory (this follows from the connector design and was not tested).
 
+## Endurance
+
+A 40-minute run with 16 clients looping on mixed prompts (about 300 to 95k tokens, 30 % sharing one of five long prefixes, 30 to 400 output tokens, sampling on) completed 183 requests with no error and no restart. Host memory stayed flat at about 32 GB, swap at 118 MB and GPU memory at 31.2 to 31.4 GiB of 32. Three preemptions were logged. The load saturates the prefill (mean prompt about 10.7k tokens), so first-token times were long: a short prompt waits for the long prefills already running, 28 s at the median in that run.
+
 ## Accuracy
 
 Same questions for every configuration, greedy decoding. GSM8K is 8-shot chain of thought on the first 400 test questions. MMLU is 5-shot with the answer letter taken from the logprobs, on 6 random questions per subject (342 in total).
